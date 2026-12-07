@@ -15,7 +15,7 @@ class FakeConn implements Conn {
     return this.replies.at(-1)
   }
   msgs(): Message[] {
-    return this.replies.flatMap(r => (r.type === 'msg' ? [r.msg] : []))
+    return this.replies.flatMap(r => (r.type === 'msgs' ? r.msgs : []))
   }
 }
 
@@ -226,7 +226,7 @@ describe('network: outbox', () => {
     const { ready, call, sendRemote, store } = setup()
     ready()
     sendRemote('planner@bob', 'x')
-    call({ op: 'ack', as: 'coder', id: 'm1' })
+    call({ op: 'ack', as: 'coder', ids: ['m1'] })
     expect(store.queues.get('planner@bob')).toHaveLength(1)
   })
 

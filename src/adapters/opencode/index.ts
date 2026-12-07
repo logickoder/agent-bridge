@@ -24,6 +24,10 @@ export const opencode: Adapter = {
       usage: 'opencode-stream                opencode: plugin stream, one JSON line per message for this session',
       run: async () => (await import('./stream.js')).runStream(),
     },
+    'opencode-drain': {
+      usage: 'opencode-drain [--ack id...]    opencode: plugin turn-start fetch of queued --no-wake messages',
+      run: async args => (await import('./drain.js')).runDrain(args),
+    },
   },
   install: async ctx => (await import('./install.js')).install(ctx),
   uninstall: async ctx => (await import('./install.js')).uninstall(ctx),

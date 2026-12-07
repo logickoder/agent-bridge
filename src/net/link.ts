@@ -663,7 +663,8 @@ class LinkConn implements Conn {
   }
 
   send(reply: Reply): void {
-    if (reply.type === 'msg') void this.link.deliver(reply.msg)
+    if (reply.type !== 'msgs') return
+    for (const msg of reply.msgs) void this.link.deliver(msg)
   }
 
   end(): void {}

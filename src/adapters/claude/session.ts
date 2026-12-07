@@ -5,7 +5,8 @@ import { sendGuide } from '../../format.js'
 import { toError } from '../../lib/errors.js'
 import { logger } from '../../lib/log.js'
 import { parseHookInput, readStdin, writeLine } from '../../lib/wire.js'
-import type { BridgeConfig } from '../../schema.js'
+import type { BridgeConfig, Message } from '../../schema.js'
+import { socketText } from './format.js'
 import { SESSION_ENV } from './names.js'
 import { endpointFromEnv } from './socket.js'
 
@@ -106,6 +107,52 @@ export async function runSessionEnd(): Promise<void> {
     })
   } catch (err) {
     log(`auto-leave failed: ${toError(err).message}`)
+  }
+  process.exit(0)
+}
+
+/** Pure UserPromptSubmit drain: returns hook JSON + ack when queued (e.g. --no-wake) messages are waiting. */
+export async function promptOutput(
+  stdin: string,
+  env: NodeJS.ProcessEnv,
+  drain: (session: string) => Promise<{ msgs: Message[]; ack: () => Promise<void> }>,
+): Promise<{ out?: object; ack?: () => Promise<void> }> {
+  const session = env[SESSION_ENV] ?? parseHookInput(stdin, SessionInput)?.session_id
+  if (!session) return {}
+  const d = await drain(session).catch(() => undefined)
+  if (!d || !d.msgs.length) return {}
+  return {
+    out: {
+      hookSpecificOutput: {
+        hookEventName: 'UserPromptSubmit',
+        additionalContext: socketText(d.msgs),
+      },
+    },
+    ack: d.ack,
+  }
+}
+
+/** Claude Code UserPromptSubmit hook. Drains queued (--no-wake) messages before the user's prompt. */
+export async function runPrompt(): Promise<void> {
+  let done = false
+  const finish = (out?: object): Promise<void> => {
+    if (done) return Promise.resolve()
+    done = true
+    if (!out) return Promise.resolve()
+    return new Promise(resolve => writeLine(process.stdout, out, resolve))
+  }
+  setTimeout(() => void finish().then(() => process.exit(0)), HOOK_BUDGET_MS).unref()
+  try {
+    const { out, ack } = await promptOutput(await readStdin(), process.env, async session => {
+      const { msgs } = await request({ op: 'drain', session }, 'drained', { spawnDaemon: false })
+      const ids = msgs.map(m => m.id)
+      return { msgs, ack: () => request({ op: 'ack-drained', session, ids }, 'ok', { spawnDaemon: false }).then(() => {}) }
+    })
+    if (done) return process.exit(0)
+    await finish(out)
+    await ack?.().catch(() => {})
+  } catch (err) {
+    log(`prompt drain failed: ${toError(err).message}`)
   }
   process.exit(0)
 }

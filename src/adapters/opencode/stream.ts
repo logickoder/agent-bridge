@@ -22,7 +22,7 @@ export function runStream(env: NodeJS.ProcessEnv = process.env): void {
   streamListen(
     { op: 'listen', kind: 'opencode', session, stream: true },
     {
-      write: msg => new Promise(resolve => writeLine(process.stdout, { type: 'message', text: deliveredText(msg) }, resolve)),
+      write: msgs => new Promise(resolve => writeLine(process.stdout, { type: 'message', text: deliveredText(msgs) }, resolve)),
       end: e => finish(endText(e), endCode(e)),
     },
   )

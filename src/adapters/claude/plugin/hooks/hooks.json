@@ -22,6 +22,17 @@
         ]
       }
     ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "d=\"${AGENT_BRIDGE_HOME:-$HOME/.agent-bridge}\"; [ -S \"$d/bridge.sock\" ] && [ -n \"$(find \"$d/queue\" -name '*.json' -size +2c 2>/dev/null | head -n 1)\" ] && exec agent-bridge claude-prompt; exit 0",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "Bash",

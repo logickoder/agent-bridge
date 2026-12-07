@@ -19,7 +19,7 @@ export const claude: Adapter = {
   persistEndpoint: true,
   alive: async endpoint => (await import('./socket.js')).alive(endpoint),
   pushEndpoint: async env => (await import('./socket.js')).endpointFromEnv(env),
-  deliver: async (endpoint, msg) => (await import('./socket.js')).deliver(endpoint, msg),
+  deliver: async (endpoint, msgs) => (await import('./socket.js')).deliver(endpoint, msgs),
   serveMcp: async () => {
     const { identityFromEnv, serveClaudeMcp } = await import('./channel/mcp.js')
     await serveClaudeMcp(identityFromEnv(process.env))
@@ -36,6 +36,10 @@ export const claude: Adapter = {
     'claude-session-end': {
       usage: 'claude-session-end             claude: plugin SessionEnd hook, releases binding on exit',
       run: async () => (await import('./session.js')).runSessionEnd(),
+    },
+    'claude-prompt': {
+      usage: 'claude-prompt                  claude: plugin UserPromptSubmit hook, drains queued messages',
+      run: async () => (await import('./session.js')).runPrompt(),
     },
     monitor: {
       usage: 'monitor                        claude: plugin monitor, one line per message for this session',

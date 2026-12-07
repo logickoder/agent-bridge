@@ -13,7 +13,7 @@ export function listen(as: string, session: string | undefined): void {
   streamListen(
     { op: 'listen', as, kind: 'agy', stream: false, ...(session ? { session } : {}) },
     {
-      write: msg => new Promise(resolve => process.stdout.write(`${formatListened(msg)}\n`, () => resolve())),
+      write: msgs => new Promise(resolve => process.stdout.write(`${formatListened(msgs)}\n`, () => resolve())),
       // agy's own wording: the listener must tell agy not to re-arm.
       end: e => {
         if (e.type === 'superseded') return print(supersededNotice(e.by))

@@ -40,10 +40,10 @@ export function runDaemon(): void {
     net: { changed: () => netService?.changed() },
     probe: kind => ADAPTERS[kind].alive,
     persistEndpoint: kind => Boolean(ADAPTERS[kind].persistEndpoint),
-    deliver: async (kind, endpoint, msg) => {
+    deliver: async (kind, endpoint, msgs) => {
       const deliver = ADAPTERS[kind].deliver
       if (!deliver) throw new Error(`${kind} has no push delivery.`)
-      await deliver(endpoint, msg)
+      await deliver(endpoint, msgs)
     },
   })
 

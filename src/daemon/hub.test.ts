@@ -66,9 +66,9 @@ function setup(store = memoryStore(), log: (msg: string) => void = () => {}, del
     call({ op: 'listen', as, kind, stream, ...(session ? { session } : {}) })
   const send = (to: string, text: string, from = 'shell') => call({ op: 'send', from, to, text })
   const ack = (as: string, conn: FakeConn) => {
-    const r = conn.replies.find(x => x.type === 'msg')
-    if (r?.type !== 'msg') throw new Error('no message to ack')
-    call({ op: 'ack', as, id: r.msg.id })
+    const r = conn.replies.find(x => x.type === 'msgs')
+    if (r?.type !== 'msgs') throw new Error('no message to ack')
+    call({ op: 'ack', as, ids: r.msgs.map(m => m.id) })
   }
   const claim = (folder: string, kind: 'claude' | 'agy', session: string): string => {
     const r = call({ op: 'claim', folder, kind, session }).last()
@@ -81,7 +81,7 @@ function setup(store = memoryStore(), log: (msg: string) => void = () => {}, del
   return { hub, store, call, listen, send, ack, claim, advance }
 }
 
-const texts = (conn: FakeConn) => conn.replies.flatMap(r => (r.type === 'msg' ? [r.msg.text] : []))
+const texts = (conn: FakeConn) => conn.replies.flatMap(r => (r.type === 'msgs' ? r.msgs.map(m => m.text) : []))
 
 describe('send', () => {
   it('rejects an unknown peer and names the known ones', () => {
@@ -130,17 +130,44 @@ describe('delivery', () => {
     expect(texts(l2)).toEqual(['keep'])
   })
 
-  it('keeps order, one message in flight at a time', () => {
-    const { listen, send, ack } = setup()
+  it('batches queued messages in order into one delivery', () => {
+    const { listen, send, call, hub } = setup()
     listen('agy', 'agy', 's1').end()
     for (const t of ['a', 'b', 'c']) send('agy', t)
-    const seen: string[] = []
-    for (let i = 0; i < 3; i++) {
-      const l = listen('agy', 'agy', 's1')
-      seen.push(...texts(l))
-      ack('agy', l)
+    const l = listen('agy', 'agy', 's1')
+    const batch = l.replies.find(x => x.type === 'msgs')
+    expect(batch?.type).toBe('msgs')
+    if (batch?.type !== 'msgs') return
+    expect(batch.msgs.map(m => m.text)).toEqual(['a', 'b', 'c'])
+    call({ op: 'ack', as: 'agy', ids: batch.msgs.map(m => m.id) })
+    expect(hub.status().find(p => p.name === 'agy')?.queued).toBe(0)
+  })
+
+  it('queues --no-wake messages without waking, delivers on drain or next waking message', () => {
+    const { listen, call, hub } = setup()
+    const l = listen('claude', 'claude', 'c1', true)
+    const sent = call({ op: 'send', from: 'agy', to: 'claude', text: 'ack', noWake: true }).last()
+    expect(sent).toMatchObject({ type: 'sent', live: false, pushed: false, queued: 1, noWake: true })
+    expect(l.replies).toEqual([])
+
+    // Drained on next user turn
+    const drained = call({ op: 'drain', session: 'c1' }).last()
+    expect(drained).toMatchObject({ type: 'drained', msgs: [expect.objectContaining({ text: 'ack', noWake: true })] })
+    if (drained?.type === 'drained') call({ op: 'ack-drained', session: 'c1', ids: drained.msgs.map(m => m.id) })
+    expect(hub.status().find(p => p.name === 'claude')?.queued).toBe(0)
+
+    // Or piggybacked onto the next waking message as one batch
+    call({ op: 'send', from: 'agy', to: 'claude', text: 'hands off git', noWake: true })
+    expect(l.replies).toEqual([])
+    call({ op: 'send', from: 'agy', to: 'claude', text: 'ready for review' })
+    const batch = l.replies.find(x => x.type === 'msgs')
+    expect(batch?.type).toBe('msgs')
+    if (batch?.type === 'msgs') {
+      expect(batch.msgs.map(m => [m.text, Boolean(m.noWake)])).toEqual([
+        ['hands off git', true],
+        ['ready for review', false],
+      ])
     }
-    expect(seen).toEqual(['a', 'b', 'c'])
   })
 
   it('keeps a stream subscriber open across messages', () => {
@@ -488,7 +515,7 @@ describe('rename', () => {
     send('reviewer', 'after')
     expect(l.closed).toBe(false)
     expect(texts(l)).toEqual(['before'])
-    call({ op: 'ack', as: 'reviewer', id: 'm1' })
+    call({ op: 'ack', as: 'reviewer', ids: ['m1'] })
     expect(texts(l)).toEqual(['before', 'after'])
   })
 
@@ -517,7 +544,8 @@ describe('push endpoints', () => {
     const calls: { kind: string; endpoint: Record<string, string>; text: string; settle: (ok: boolean) => void }[] = []
     const deliver: Deliver = (kind, endpoint, msg) =>
       new Promise((resolve, reject) => {
-        calls.push({ kind, endpoint, text: msg.text, settle: ok => (ok ? resolve() : reject(new Error('agentapi failed'))) })
+        const text = msg.map(m => m.text).join('\n')
+        calls.push({ kind, endpoint, text, settle: ok => (ok ? resolve() : reject(new Error('agentapi failed'))) })
       })
     return { calls, deliver }
   }
@@ -612,8 +640,8 @@ describe('sender verification', () => {
     claim('/x/a', 'agy', 's1')
     const l = listen('b', 'agy')
     call({ op: 'send', from: 'a-agy', to: 'b', text: 'hi', sessions: ['s1'] })
-    const r = l.replies.find(x => x.type === 'msg')
-    expect(r?.type === 'msg' && r.msg.verified).toBe(true)
+    const r = l.replies.find(x => x.type === 'msgs')
+    expect(r?.type === 'msgs' && r.msgs[0]?.verified).toBe(true)
   })
 
   it('refuses a sender name the sending session does not hold', () => {
@@ -630,8 +658,8 @@ describe('sender verification', () => {
     const { call, listen } = setup()
     const l = listen('b', 'agy')
     call({ op: 'send', from: 'shell', to: 'b', text: 'hi' })
-    const r = l.replies.find(x => x.type === 'msg')
-    expect(r?.type === 'msg' && r.msg.verified).toBe(false)
+    const r = l.replies.find(x => x.type === 'msgs')
+    expect(r?.type === 'msgs' && r.msgs[0]?.verified).toBe(false)
   })
 })
 
@@ -714,7 +742,7 @@ describe('taking an online name', () => {
 
   it('sends a push-mode holder a takeover notice before dropping its endpoint', async () => {
     const texts: string[] = []
-    const { call } = setup(memoryStore(), () => {}, async (_kind, _endpoint, msg) => void texts.push(msg.text))
+    const { call } = setup(memoryStore(), () => {}, async (_kind, _endpoint, msg) => void texts.push(msg.map(m => m.text).join('\n')))
     call({ op: 'claim', kind: 'agy', session: 's1', name: 'planner' })
     call({ op: 'push', kind: 'agy', session: 's1', endpoint: {} })
     call({ op: 'claim', kind: 'agy', session: 's2', name: 'planner', take: true })
@@ -731,7 +759,7 @@ describe('code review fixes', () => {
     send('c-claude', 'first')
     send('c-claude', 'second')
     call({ op: 'claim', kind: 'claude', session: 'c1', name: 'planner' })
-    call({ op: 'ack', as: 'c-claude', id: 'm1' })
+    call({ op: 'ack', as: 'c-claude', ids: ['m1'] })
     expect(texts(l)).toEqual(['first', 'second'])
   })
 
@@ -741,7 +769,7 @@ describe('code review fixes', () => {
     claim('/x/c', 'claude', 'c1')
     send('c-claude', 'waiting')
     const l = call({ op: 'listen', kind: 'claude', session: 'c1', stream: true })
-    call({ op: 'ack', as: 'c-claude', id: 'm1' })
+    call({ op: 'ack', as: 'c-claude', ids: ['m1'] })
     send('c-claude', 'queued 1')
     call({ op: 'claim', kind: 'claude', session: 'c1', name: 'planner' })
     expect(texts(l)).toContain('queued 1')
@@ -764,7 +792,7 @@ describe('code review fixes', () => {
 
   it('sends the takeover notice as a checked bridge message, stamped by the hub clock', async () => {
     const got: Message[] = []
-    const { call } = setup(memoryStore(), () => {}, async (_k, _e, msg) => void got.push(msg))
+    const { call } = setup(memoryStore(), () => {}, async (_k, _e, msg) => void got.push(...(Array.isArray(msg) ? msg : [msg])))
     call({ op: 'claim', kind: 'agy', session: 's1', name: 'planner' })
     call({ op: 'push', kind: 'agy', session: 's1', endpoint: {} })
     call({ op: 'claim', kind: 'agy', session: 's2', name: 'planner', take: true })
@@ -787,7 +815,7 @@ describe('reserved bridge sender', () => {
 describe('saved push endpoints', () => {
   it('saves a credential-free endpoint and restores it after a daemon restart', async () => {
     const got: string[] = []
-    const deliver = async (_k: string, _e: Record<string, string>, m: Message) => void got.push(m.text)
+    const deliver = async (_k: string, _e: Record<string, string>, m: Message[]) => void got.push(...m.map(x => x.text))
     const store = memoryStore()
     const first = setup(store, () => {}, deliver)
     first.claim('/x/c', 'claude', 'c1')
@@ -835,7 +863,7 @@ describe('saved push endpoints', () => {
 describe('restored endpoints', () => {
   it('delivers nothing to a restored endpoint before its check passes', async () => {
     const got: string[] = []
-    const deliver = async (_k: string, _e: Record<string, string>, m: Message) => void got.push(m.text)
+    const deliver = async (_k: string, _e: Record<string, string>, m: Message[]) => void got.push(...m.map(x => x.text))
     const store = memoryStore()
     const first = setup(store, () => {}, deliver)
     first.claim('/x/c', 'claude', 'c1')

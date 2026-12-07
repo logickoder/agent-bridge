@@ -64,6 +64,8 @@ export const Message = z.object({
   verified: z.boolean().optional(),
   /** Set on messages from another user's agent. `from` is then `<agent>@<member>`. */
   origin: Origin.optional(),
+  /** True when queued without waking the receiver; delivered on their next turn. */
+  noWake: z.boolean().optional(),
 })
 
 /** A named participant. `session` is the agent session the name is bound to, if any. */
@@ -174,10 +176,12 @@ export const Request = z.discriminatedUnion('op', [
     // Kept as sent: leading indentation is part of the text. Only all-blank text is refused.
     text: z.string().refine(t => t.trim().length > 0, 'text is empty'),
     sessions: z.array(z.string().min(1)).optional(),
+    /** Queue without waking the receiver; delivered on their next turn. */
+    noWake: z.boolean().optional(),
   })
     .refine(r => (r.to === undefined) !== (r.toKind === undefined), 'send needs exactly one of `to` or `toKind`.')
     .refine(r => r.toKind === undefined || r.folder !== undefined, 'send with `toKind` needs a `folder`.'),
-  z.object({ op: z.literal('ack'), as: PeerName, id: z.string() }),
+  z.object({ op: z.literal('ack'), as: PeerName, ids: z.array(z.string()).min(1) }),
   z.object({ op: z.literal('drain'), session: z.string().min(1) }),
   z.object({ op: z.literal('ack-drained'), session: z.string().min(1), ids: z.array(z.string()) }),
   z.object({ op: z.literal('leave'), as: PeerName.optional(), session: z.string().min(1).optional() }).refine(
@@ -256,7 +260,7 @@ export const RemotePeer = z.object({
 export const NetworkStatus = z.object({ name: z.string(), self: PeerName, connected: z.boolean(), outbox: z.number() })
 
 export const Reply = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('msg'), msg: Message }),
+  z.object({ type: z.literal('msgs'), msgs: z.array(Message).min(1) }),
   z.object({ type: z.literal('superseded'), by: z.string() }),
   z.object({ type: z.literal('stopped') }),
   z.object({ type: z.literal('error'), message: z.string() }),
@@ -274,6 +278,7 @@ export const Reply = z.discriminatedUnion('type', [
     listening: z.array(PeerName).default([]),
     via: z.enum(['local', 'network']).default('local'),
     keyVerified: z.boolean().optional(),
+    noWake: z.boolean().optional(),
   }),
   /** `rejoin`: the session is bound but has no push endpoint (lost on a daemon restart). Set once per daemon run. */
   z.object({ type: z.literal('drained'), msgs: z.array(Message), rejoin: z.boolean().default(false) }),

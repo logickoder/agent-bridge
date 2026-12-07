@@ -22,7 +22,7 @@ export const agy: Adapter = {
   // Never set persistEndpoint: agy endpoints carry a CSRF token and stay in daemon memory only.
   alive: async endpoint => (await import('./push.js')).alive(endpoint),
   pushEndpoint: async env => (await import('./push.js')).endpointFromEnv(env),
-  deliver: async (endpoint, msg) => (await import('./push.js')).deliver(endpoint, msg),
+  deliver: async (endpoint, msgs) => (await import('./push.js')).deliver(endpoint, msgs),
   serveMcp: async () => (await import('./mcp.js')).serveAgyMcp(),
   commands: {
     listen: {

@@ -24,7 +24,7 @@ describe('deliverWith', () => {
       written += d.toString()
     })
     const connect: Connect = async () => sock
-    await deliverWith(connect)({ socket: '/tmp/cc-socks/1.sock' }, msg)
+    await deliverWith(connect)({ socket: '/tmp/cc-socks/1.sock' }, [msg])
     const lines = written.trim().split('\n')
     expect(lines).toHaveLength(1)
     const line: unknown = JSON.parse(lines[0] ?? '')
@@ -37,7 +37,7 @@ describe('deliverWith', () => {
     const connect: Connect = async () => {
       throw Object.assign(new Error('connect ENOENT'), { code: 'ENOENT' })
     }
-    await expect(deliverWith(connect)({ socket: '/tmp/cc-socks/1.sock' }, msg)).rejects.toThrow(/ENOENT/)
+    await expect(deliverWith(connect)({ socket: '/tmp/cc-socks/1.sock' }, [msg])).rejects.toThrow(/ENOENT/)
   })
 })
 
@@ -68,6 +68,6 @@ describe('a socket path reused by a later session', () => {
     const later = () => 'f2'
     expect(await aliveWith(open, later)({ socket: '/tmp/cc-socks/1.sock', file: 'f1' })).toBe(false)
     expect(await aliveWith(open, later)({ socket: '/tmp/cc-socks/1.sock' })).toBe(false)
-    await expect(deliverWith(open, later)({ socket: '/tmp/cc-socks/1.sock', file: 'f1' }, msg)).rejects.toThrow(/no longer this session's socket/)
+    await expect(deliverWith(open, later)({ socket: '/tmp/cc-socks/1.sock', file: 'f1' }, [msg])).rejects.toThrow(/no longer this session's socket/)
   })
 })

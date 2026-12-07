@@ -147,9 +147,9 @@ export async function request<T extends Reply['type']>(req: Request, expect: T, 
 
 export interface Listener {
   /** Handle one non-message reply. Return true to stop listening. */
-  onControl(reply: Exclude<Reply, { type: 'msg' }>): boolean
-  /** Resolve once the message is safely delivered; the daemon then drops it. */
-  onMessage(msg: Message): Promise<void>
+  onControl(reply: Exclude<Reply, { type: 'msgs' }>): boolean
+  /** Resolve once the messages (one, or a batch) are safely delivered; the daemon then drops them. */
+  onMessages(msgs: Message[]): Promise<void>
   /** A protocol or delivery failure. Connection drops are not errors: holdListen retries them. */
   onError(err: Error): void
   /** The connection dropped or could not be made. Informational; a retry is already scheduled. */
@@ -196,16 +196,19 @@ export function holdListen(
         } catch (err) {
           return listener.onError(toError(err))
         }
-        if (reply.type !== 'msg') {
+        if (reply.type !== 'msgs') {
           if (listener.onControl(reply)) stopped = true
           return
         }
-        listener.onMessage(reply.msg).then(
+        const { msgs } = reply
+        const first = msgs[0]
+        if (!first) return
+        listener.onMessages(msgs).then(
           () => {
-            // A one-shot listener is done after its message; the daemon closes the socket.
+            // A one-shot listener is done after its message(s); the daemon closes the socket.
             if (!req.stream) stopped = true
             // `to`, not req.as: a listener by session has no `as`, and its name can change by rename.
-            writeLine(s, { op: 'ack', as: reply.msg.to, id: reply.msg.id })
+            writeLine(s, { op: 'ack', as: first.to, ids: msgs.map(m => m.id) })
           },
           (err: unknown) => {
             listener.onError(toError(err))
@@ -221,8 +224,8 @@ export function holdListen(
 }
 
 export interface StreamHandlers {
-  /** Resolve once the message is written; the daemon then drops it. */
-  write: (msg: Message) => Promise<void>
+  /** Resolve once the messages (one, or a batch as one block) are written; the daemon then drops them. */
+  write: (msgs: Message[]) => Promise<void>
   /** Called once when the stream ends: taken over, left, or failed. */
   end: (e: StreamEnd) => void
   /** The daemon connection dropped; a reconnect is already scheduled. */
@@ -237,13 +240,13 @@ export function streamListen(req: Extract<Request, { op: 'listen' }>, h: StreamH
   holdListen(
     req,
     {
-    onMessage: h.write,
-    onControl: reply => {
-      if (reply.type === 'superseded' || reply.type === 'stopped' || reply.type === 'error') h.end(reply)
-      return true
-    },
-    onError: err => h.end({ type: 'error', message: err.message }),
-    ...(h.disconnect ? { onDisconnect: h.disconnect } : {}),
+      onMessages: h.write,
+      onControl: reply => {
+        if (reply.type === 'superseded' || reply.type === 'stopped' || reply.type === 'error') h.end(reply)
+        return true
+      },
+      onError: err => h.end({ type: 'error', message: err.message }),
+      ...(h.disconnect ? { onDisconnect: h.disconnect } : {}),
     },
     connectFn,
   )

@@ -45,16 +45,16 @@ const runProcess: Run = (exe, args, env) =>
     child.on('close', code => resolve({ code, stdout }))
   })
 
-/** Delivers one message. The token travels in the child's environment, never in its arguments. */
+/** Delivers one message or a batch. The token travels in the child's environment, never in its arguments. */
 export const deliverWith =
   (run: Run) =>
-  async (endpoint: Record<string, string>, msg: Message): Promise<void> => {
+  async (endpoint: Record<string, string>, msgs: Message[]): Promise<void> => {
     const ep = Endpoint.parse(endpoint)
     // The endpoint comes over the socket. Run only an absolute path to an executable named agy.
     if (!path.isAbsolute(ep.agy)) throw new Error(`push endpoint's agy must be an absolute path, got "${ep.agy}".`)
     if (path.basename(ep.agy) !== 'agy') throw new Error(`push delivery only runs agy, not "${ep.agy}".`)
     const env = { ...process.env, ANTIGRAVITY_LS_ADDRESS: ep.address, ANTIGRAVITY_CSRF_TOKEN: ep.token }
-    const { code, stdout } = await run(ep.agy, ['agentapi', 'send-message', ep.conversation, formatPushed(msg)], env)
+    const { code, stdout } = await run(ep.agy, ['agentapi', 'send-message', ep.conversation, formatPushed(msgs)], env)
     if (code !== 0) throw new Error(`agy agentapi send-message failed: exit ${code}.`)
     let parsed: unknown
     try {
