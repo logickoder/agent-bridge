@@ -93,8 +93,9 @@ export function home(tag: string): Home {
     p.stdout.on('data', (d: Buffer) => {
       out += d.toString()
     })
-    const exit = new Promise<number | null>(r => p.on('exit', r))
-    return { p, out: () => out, exited: () => (p.exitCode !== null ? Promise.resolve(p.exitCode) : exit) }
+    // 'close', not 'exit': exit can fire before stdout has delivered its last data, and out() would miss it.
+    const closed = new Promise<number | null>(r => p.on('close', code => r(code)))
+    return { p, out: () => out, exited: () => closed }
   }
   const dispose = async (): Promise<void> => {
     // Listeners respawn a missing daemon, so they go first.
