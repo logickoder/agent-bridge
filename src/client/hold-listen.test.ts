@@ -26,7 +26,7 @@ function listener(): Listener & { got: string[]; errors: Error[] } {
     got,
     errors,
     onControl: () => false,
-    onMessage: async m => void got.push(m.text),
+    onMessages: async msgs => void got.push(...msgs.map(m => m.text)),
     onError: err => void errors.push(err),
   }
 }
@@ -42,7 +42,7 @@ describe('holdListen', () => {
     holdListen(req, l, connect)
     await vi.advanceTimersByTimeAsync(1000)
     expect(connect).toHaveBeenCalledTimes(2)
-    sock.reply({ type: 'msg', msg })
+    sock.reply({ type: 'msgs', msgs: [msg] })
     await vi.advanceTimersByTimeAsync(10)
     expect(l.got).toEqual(['hi'])
     expect(l.errors).toEqual([])
@@ -71,9 +71,9 @@ describe('streamListen', () => {
     const sock = new FakeSocket()
     const written: string[] = []
     const ends: unknown[] = []
-    streamListen(req, { write: async m => void written.push(m.text), end: e => void ends.push(e) }, async () => sock)
+    streamListen(req, { write: async msgs => void written.push(...msgs.map(m => m.text)), end: e => void ends.push(e) }, async () => sock)
     await vi.advanceTimersByTimeAsync(0)
-    sock.reply({ type: 'msg', msg })
+    sock.reply({ type: 'msgs', msgs: [msg] })
     sock.reply({ type: 'superseded', by: 'abc123' })
     await vi.advanceTimersByTimeAsync(10)
     expect(written).toEqual(['hi'])

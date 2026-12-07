@@ -1,6 +1,6 @@
 import { streamListen } from '../../client/index.js'
 import { endCode, endText } from '../../format.js'
-import { monitorLine, monitorNotice } from './format.js'
+import { monitorBatch, monitorNotice } from './format.js'
 import { SESSION_ENV } from './names.js'
 
 /** Write one monitor line, then exit with `code`. */
@@ -18,7 +18,7 @@ export function runMonitor(env: NodeJS.ProcessEnv = process.env): void {
   streamListen(
     { op: 'listen', kind: 'claude', session, stream: true },
     {
-      write: msg => new Promise(resolve => process.stdout.write(`${monitorLine(msg)}\n`, () => resolve())),
+      write: msgs => new Promise(resolve => process.stdout.write(`${monitorBatch(msgs)}\n`, () => resolve())),
       end: e => finish(endText(e), endCode(e)),
     },
   )

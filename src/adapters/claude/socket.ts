@@ -62,16 +62,16 @@ const Endpoint = z.object({
   file: z.string().optional(),
 })
 
-/** Delivers one message as a peer message line, then closes. Resolves once the line is flushed. */
+/** Delivers one message or a batch as a single peer message line, then closes. Resolves once flushed. */
 export const deliverWith =
   (connect: Connect, fileId: FileId = statFileId) =>
-  async (endpoint: Record<string, string>, msg: Message): Promise<void> => {
+  async (endpoint: Record<string, string>, msgs: Message[]): Promise<void> => {
     const { socket, file } = Endpoint.parse(endpoint)
     if (file !== undefined && fileId(socket) !== file) {
       throw new Error(`${socket} is no longer this session's socket. The session ended; another may use the path now.`)
     }
     const c = await connect(socket)
-    const line = { type: 'user', message: { role: 'user', content: socketText(msg) }, from: `agent-bridge:${msg.from}` }
+    const line = { type: 'user', message: { role: 'user', content: socketText(msgs) }, from: `agent-bridge:${msgs[0]?.from ?? ''}` }
     await new Promise<void>((resolve, reject) => {
       c.once('error', reject)
       c.end(`${JSON.stringify(line)}\n`, () => resolve())

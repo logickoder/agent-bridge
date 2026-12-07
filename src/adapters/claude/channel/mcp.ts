@@ -47,8 +47,8 @@ export async function serveClaudeMcp(identity: Identity | undefined, env: NodeJS
         streamListen(
           { op: 'listen', as: self, kind: 'claude', session, stream: true },
           {
-            write: async msg => {
-              mcp.notify('notifications/claude/channel', { content: msg.text, meta: { from: msg.from, id: msg.id, ts: msg.ts } })
+            write: async msgs => {
+              for (const msg of msgs) mcp.notify('notifications/claude/channel', { content: msg.text, meta: { from: msg.from, id: msg.id, ts: msg.ts } })
             },
             // A channel session keeps running after its stream ends; it can still send.
             end: e => log(e.type === 'error' ? e.message : `${endText(e)} This session only sends now.`),

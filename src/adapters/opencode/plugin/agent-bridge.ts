@@ -4,7 +4,8 @@
 // Tools: bridge_join, bridge_send, bridge_share, bridge_leave. Each runs the agent-bridge CLI with OPENCODE_SESSION_ID set,
 // since opencode exports no session id to processes. After a join, an `agent-bridge opencode-stream` child prints
 // one JSON line per message for that session, and the plugin hands each to ctx.session.prompt, which wakes an
-// idle session.
+// idle session. When a joined session starts a turn, the plugin runs `agent-bridge opencode-drain` and adds the
+// queued --no-wake messages to it with ctx.session.synthetic, which does not start a turn of its own.
 
 import { execFile, spawn as spawnChild } from 'node:child_process'
 import fs from 'node:fs'
@@ -31,7 +32,11 @@ export interface Tool {
 export interface Ctx {
   location: { directory: string }
   tool: { transform: (fn: (editor: { add: (tool: Tool) => void }) => void) => Promise<unknown> }
-  session: { prompt: (p: { sessionID: string; text: string }) => Promise<unknown> }
+  session: {
+    prompt: (p: { sessionID: string; text: string }) => Promise<unknown>
+    /** Adds text to the session. With `resume: false` it starts no turn (docs/agents/opencode.md, finding 7). */
+    synthetic?: (p: { sessionID: string; text: string; resume?: boolean }) => Promise<unknown>
+  }
   event?: { subscribe: (options?: { types?: string[]; signal?: AbortSignal }) => AsyncIterable<unknown> }
 }
 
@@ -68,6 +73,15 @@ const errMsg = (err: unknown): string => (err instanceof Error ? err.message : S
 
 const logErr = (msg: string): void => {
   process.stderr.write(`[agent-bridge] ${msg}\n`)
+}
+
+/** `opencode-drain`'s line: the text to add and the ids to ack once it is in. */
+const DrainLine = (value: unknown): { text: string; ids: string[] } | undefined => {
+  if (typeof value !== 'object' || value === null) return undefined
+  const text: unknown = Reflect.get(value, 'text')
+  const ids: unknown = Reflect.get(value, 'ids')
+  if (typeof text !== 'string' || !Array.isArray(ids) || !ids.every((id): id is string => typeof id === 'string')) return undefined
+  return { text, ids }
 }
 
 /** Extracts `type`, `sessionID`, `isChild`, and optional `directory` from an opencode v2 event. */
@@ -156,15 +170,45 @@ export function createPlugin(deps: { exec: Exec; spawn: Spawn; shouldAutoJoin?: 
         return name
       }
 
+      // A session's turn-start fetch in progress: a second turn start while one runs is skipped.
+      const draining = new Set<string>()
+      const synthetic = ctx.session.synthetic
+      const drainQueued = async (sessionID: string): Promise<void> => {
+        if (!synthetic || draining.has(sessionID)) return
+        draining.add(sessionID)
+        try {
+          const out = await deps.exec(['opencode-drain'], envFor(sessionID), cwd)
+          if (!out) return
+          let parsed: unknown
+          try {
+            parsed = JSON.parse(out)
+          } catch {
+            return logErr('opencode-drain printed no JSON.')
+          }
+          const line = DrainLine(parsed)
+          if (!line) return
+          await synthetic({ sessionID, text: line.text, resume: false })
+          // Acked only once opencode has the text: a failure above leaves the messages queued for the next turn.
+          await deps.exec(['opencode-drain', '--ack', ...line.ids], envFor(sessionID), cwd)
+        } finally {
+          draining.delete(sessionID)
+        }
+      }
+
       const ac = new AbortController()
       if (ctx.event?.subscribe) {
-        const stream = ctx.event.subscribe({ types: ['session.created', 'session.deleted'], signal: ac.signal })
+        const stream = ctx.event.subscribe({ types: ['session.created', 'session.deleted', 'session.execution.started'], signal: ac.signal })
         void (async () => {
           try {
             for await (const raw of stream) {
               const ev = parseSessionEvent(raw)
               if (!ev) continue
-              if (ev.type === 'session.created') {
+              if (ev.type === 'session.execution.started') {
+                // A turn started: add what waited for it. Not awaited, so later events are not held up.
+                if (names.has(ev.sessionID)) {
+                  void drainQueued(ev.sessionID).catch((err: unknown) => logErr(`turn-start fetch failed: ${errMsg(err)}`))
+                }
+              } else if (ev.type === 'session.created') {
                 if (ev.isChild) continue
                 // Without the session's folder the plugin's own would be recorded, which can be another project's.
                 if (!ev.directory) {
@@ -212,23 +256,43 @@ export function createPlugin(deps: { exec: Exec; spawn: Spawn; shouldAutoJoin?: 
         editor.add({
           name: 'bridge_send',
           description:
-            'Send a message to another peer on agent-bridge. Use bridge_join first. Run `agent-bridge status` to see peer names. Pass to, or to_kind to reach the one online peer of that kind in this folder.',
+            'Send a message to another peer on agent-bridge. Use bridge_join first. Run `agent-bridge status` to see peer names. Pass to, or to_kind to reach the one online peer of that kind in this folder. Use no_wake for acks/FYI.',
           input: {
             type: 'object',
             properties: {
               to: { type: 'string', description: "Peer name, or <agent>@<member> for another user's agent on your network" },
               to_kind: { type: 'string', description: 'Instead of to: an agent kind (claude, agy, opencode)' },
-              text: { type: 'string', description: 'The message' },
+              text: { type: 'string', description: 'The message (optional if report or attach is given)' },
+              no_wake: { type: 'boolean', description: 'Queue without waking the receiver; delivered on their next turn' },
+              report: {
+                type: 'object',
+                additionalProperties: { type: 'string' },
+                description: 'Compact key/value status report with string values (e.g. { status: "done", gate: "green" })',
+              },
+              attach: { type: 'array', items: { type: 'string' }, description: 'Absolute file paths to list as attachments (never inlined)' },
             },
-            required: ['text'],
             additionalProperties: false,
           },
           execute: async (input, context) => {
             const name = requireName(context.sessionID)
             if ((input['to'] === undefined) === (input['to_kind'] === undefined)) throw new Error('pass one of "to" or "to_kind". Name a peer, or a kind to reach the one in this folder.')
+            const flags: string[] = ['--as', name]
+            if (input['no_wake'] === true) flags.push('--no-wake')
+            if (typeof input['report'] === 'object' && input['report'] !== null) {
+              const entries = Object.entries(input['report']).map(([k, v]) => {
+                if (typeof v !== 'string') throw new Error(`report value for "${k}" must be a string. Pass text, not a nested object.`)
+                return `${k}=${v}`
+              })
+              if (entries.length) flags.push('--report', ...entries)
+            }
+            if (Array.isArray(input['attach'])) {
+              for (const p of input['attach']) flags.push('--attach', String(p))
+            }
             const target = input['to_kind'] !== undefined ? ['--to-kind', String(input['to_kind'])] : [String(input['to'])]
+            const hasText = typeof input['text'] === 'string' && input['text'].trim().length > 0
             // The text goes on stdin (`-`), so a message that is itself `-` or starts like a flag stays text.
-            const out = await deps.exec(['send', '--as', name, ...target, '-'], envFor(context.sessionID), cwd, String(input['text']))
+            const cliArgs = ['send', ...flags, ...target, ...(hasText ? ['-'] : [])]
+            const out = await deps.exec(cliArgs, envFor(context.sessionID), cwd, hasText ? String(input['text']) : '')
             return { content: out }
           },
         })

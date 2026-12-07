@@ -1,7 +1,9 @@
 #!/usr/bin/env node
+import path from 'node:path'
 import { ADAPTERS } from './adapters/index.js'
 import type { Command } from './adapters/types.js'
 import { request, resolveName, stopDaemon } from './client/index.js'
+import { composeMessage } from './compose.js'
 import { formatPeers, formatSent, remoteView, sendMarker } from './format.js'
 import { address, peerKind, peerName, takeFlag, takeSwitch } from './lib/args.js'
 import { toError } from './lib/errors.js'
@@ -24,7 +26,7 @@ const USAGE = [
   '  peers [--all]                  who is online (offline ones counted; --all lists everyone)',
   '  whoami                         this session\'s peer name(s), from the agent\'s session id',
   '  marker                         a random heredoc end marker, for `send ... - <<\'<marker>\'`',
-  '  send [--as me] <to|--to-kind k> <text...|->  send; - reads the text from stdin; --to-kind: the one online peer of that kind in this folder',
+  '  send [--as me] [--no-wake] [--report k=v...] [--attach path]... <to|--to-kind k> [text...|->]',
   '  leave [name | --session id]    unbind a peer and stop its listeners (no arg: this session)',
   '  auto-join [on|off|ignore|unignore]  auto-join live sessions (with optional folder ignore list)',
   '  net host|invite|connect|status|share|unshare|verify|...  networks across machines: `agent-bridge net help`',
@@ -66,22 +68,59 @@ async function main(argv: string[]): Promise<void> {
       return ADAPTERS[kind.data].serveMcp()
     }
     case 'send': {
-      // Only a leading --as is ours. Everything after the recipient is message text, flags included.
-      const from = args[0] === '--as' ? peerName(args[1], '--as') : 'shell'
-      const rest = args[0] === '--as' ? args.slice(2) : args
+      // Parse leading flags before the recipient. Everything after the recipient is message text (or trailing --report/--attach).
+      let from = 'shell'
+      let hasAs = false
+      let noWake = false
+      const reports: string[] = []
+      const attaches: string[] = []
+      let i = 0
+      while (i < args.length) {
+        const a = args[i]
+        if (a === '--as') {
+          from = peerName(args[i + 1], '--as')
+          hasAs = true
+          i += 2
+        } else if (a === '--no-wake') {
+          noWake = true
+          i += 1
+        } else if (a === '--report') {
+          i += 1
+          let count = 0
+          while (i < args.length && /^[a-zA-Z0-9_.-]+=.+/.test(args[i] ?? '')) {
+            reports.push(args[i]!)
+            i += 1
+            count += 1
+          }
+          if (!count) throw new Error('--report needs at least one key=value pair.')
+        } else if (a === '--attach') {
+          const p = args[i + 1]
+          if (!p) throw new Error('--attach needs an absolute file path.')
+          if (!path.isAbsolute(p)) throw new Error(`--attach path must be absolute, got "${p}".`)
+          attaches.push(p)
+          i += 2
+        } else {
+          break
+        }
+      }
+      const rest = args.slice(i)
       // --to-kind <kind> instead of a name: the daemon picks the one online peer of that kind in this folder.
       const byKind = rest[0] === '--to-kind'
       const words = byKind ? rest.slice(2) : rest.slice(1)
       // `-` reads the text from stdin, so agents can pass it through a quoted heredoc and the shell expands nothing in it.
       const fromStdin = words.length === 1 && words[0] === '-'
       if (fromStdin && process.stdin.isTTY) throw new Error('send - reads the text from stdin, but stdin is a terminal. Nothing was piped in. Pass the text in a quoted heredoc: `send <to> - <<\'<marker>\'`, the text, then the marker.')
-      const text = fromStdin ? (await readStdin()).replace(/\r?\n$/, '') : words.join(' ')
-      if (!text.trim()) throw new Error('send has no message text. Nothing came after the recipient, or stdin was empty. Pass the text, or `-` with the text on stdin.')
+      const bodyText = fromStdin ? (await readStdin()).replace(/\r?\n$/, '') : words.join(' ')
       const target = byKind ? { toKind: peerKind(rest[1], '--to-kind'), folder: process.cwd() } : { to: address(rest[0], 'Recipient') }
+      const { text, warnings } = composeMessage(
+        { text: bodyText, report: reports, attach: attaches, to: target.to },
+        'send has no message text. Nothing came after the recipient, or stdin was empty. Pass the text, --report, --attach, or `-` with the text on stdin.',
+      )
       // The agent sessions this shell belongs to. The daemon checks `from` against them. Without --as the
       // sender is plain `shell`, which no session holds, so no session is attached and it goes unverified.
-      const sessions = args[0] !== '--as' ? [] : envSessions().map(s => s.id)
-      const r = await request({ op: 'send', from, ...target, text, ...(sessions.length ? { sessions } : {}) }, 'sent')
+      const sessions = !hasAs ? [] : envSessions().map(s => s.id)
+      const r = await request({ op: 'send', from, ...target, text, ...(noWake ? { noWake: true } : {}), ...(sessions.length ? { sessions } : {}) }, 'sent')
+      for (const warn of await warnings) process.stderr.write(`${warn}\n`)
       return out(formatSent(r.to ?? target.to ?? '', r))
     }
     case 'status': {

@@ -27,7 +27,7 @@ describe('deliverWith', () => {
       seen.push({ exe, args, env: runEnv })
       return { code: 0, stdout: '{"response":{"sendMessage":{"recipientId":"conv-1"}}}' }
     }
-    await deliverWith(run)(endpoint, msg)
+    await deliverWith(run)(endpoint, [msg])
     expect(seen[0]?.exe).toBe('/bin/agy')
     expect(seen[0]?.args.slice(0, 3)).toEqual(['agentapi', 'send-message', 'conv-1'])
     expect(seen[0]?.args[3]).toContain('hello')
@@ -37,18 +37,18 @@ describe('deliverWith', () => {
 
   it('fails when agentapi reports an error, even with exit 0', async () => {
     const run: Run = async () => ({ code: 0, stdout: '{"response":{},"error":"rpc error: connection refused"}' })
-    await expect(deliverWith(run)(endpoint, msg)).rejects.toThrow(/connection refused/)
+    await expect(deliverWith(run)(endpoint, [msg])).rejects.toThrow(/connection refused/)
   })
 
   it('fails on a non-zero exit', async () => {
     const run: Run = async () => ({ code: 1, stdout: '' })
-    await expect(deliverWith(run)(endpoint, msg)).rejects.toThrow(/exit 1/)
+    await expect(deliverWith(run)(endpoint, [msg])).rejects.toThrow(/exit 1/)
   })
 
   it('refuses to run anything but an executable named agy', async () => {
     const run: Run = async () => ({ code: 0, stdout: '{}' })
-    await expect(deliverWith(run)({ ...endpoint, agy: '/tmp/evil' }, msg)).rejects.toThrow(/only runs agy/)
-    await expect(deliverWith(run)({ ...endpoint, agy: 'agy' }, msg)).rejects.toThrow(/absolute path/)
+    await expect(deliverWith(run)({ ...endpoint, agy: '/tmp/evil' }, [msg])).rejects.toThrow(/only runs agy/)
+    await expect(deliverWith(run)({ ...endpoint, agy: 'agy' }, [msg])).rejects.toThrow(/absolute path/)
   })
 })
 

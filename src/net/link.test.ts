@@ -28,7 +28,7 @@ class Listener implements Conn {
   readonly msgs: Message[] = []
   closed = false
   send(r: Reply): void {
-    if (r.type === 'msg') this.msgs.push(r.msg)
+    if (r.type === 'msgs') this.msgs.push(...r.msgs)
   }
   end(): void {}
 }

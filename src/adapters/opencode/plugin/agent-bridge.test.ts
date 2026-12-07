@@ -153,4 +153,55 @@ describe('opencode plugin', () => {
       stderr.mockRestore()
     }
   })
+
+  it('adds queued messages at turn start without starting a turn, and acks only after', async () => {
+    const execs: string[][] = []
+    let queued = true
+    const exec: Exec = async args => {
+      execs.push(args)
+      if (args[0] === 'join') return 'Joined agent-bridge as "proj-opencode".'
+      if (args[0] === 'opencode-drain' && args[1] === '--ack') {
+        queued = false
+        return ''
+      }
+      return queued ? JSON.stringify({ text: '[agent-bridge] agy->proj-opencode #m1 [queued, no reply needed]', ids: ['m1'] }) : ''
+    }
+    const spawn: Spawn = () => ({ stdout: new PassThrough(), kill: () => {} })
+    const added: { sessionID: string; text: string; resume?: boolean }[] = []
+    const f = fakeCtx()
+    let release: () => void = () => {}
+    const gate = new Promise<void>(r => (release = r))
+    const events = [
+      { type: 'session.execution.started', data: { sessionID: 'ses_1' } },
+      { type: 'session.execution.started', data: { sessionID: 'ses_other' } },
+      { type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } },
+    ]
+    const ctx = {
+      ...f.ctx,
+      session: { ...f.ctx.session, synthetic: async (p: { sessionID: string; text: string; resume?: boolean }) => void added.push(p) },
+      event: {
+        subscribe: async function* () {
+          await gate
+          for (const ev of events) yield ev
+        },
+      },
+    }
+    await createPlugin({ exec, spawn }).setup(ctx)
+    await f.tools.find(t => t.name === 'bridge_join')?.execute({}, toolCtx)
+    release()
+    await new Promise(r => setTimeout(r, 20))
+    expect(added).toEqual([{ sessionID: 'ses_1', text: '[agent-bridge] agy->proj-opencode #m1 [queued, no reply needed]', resume: false }])
+    expect(f.prompts).toEqual([])
+    expect(execs.slice(1)).toEqual([['opencode-drain'], ['opencode-drain', '--ack', 'm1']])
+  })
+
+  it('refuses a nested report value instead of sending [object Object]', async () => {
+    const exec: Exec = async args => (args[0] === 'join' ? 'Joined agent-bridge as "proj-opencode".' : 'ok')
+    const spawn: Spawn = () => ({ stdout: new PassThrough(), kill: () => {} })
+    const f = fakeCtx()
+    await createPlugin({ exec, spawn }).setup(f.ctx)
+    await f.tools.find(t => t.name === 'bridge_join')?.execute({}, toolCtx)
+    const send = f.tools.find(t => t.name === 'bridge_send')
+    await expect(send?.execute({ to: 'agy', report: { gate: { unit: 'green' } } }, toolCtx)).rejects.toThrow(/must be a string/)
+  })
 })

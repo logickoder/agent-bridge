@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { request } from '../client/index.js'
+import { composeMessage } from '../compose.js'
 import { formatPeers, formatSent, remoteView } from '../format.js'
 import { defineTool, type Tool } from './server.js'
 import { Address, PeerKind, PeerName } from '../schema.js'
@@ -23,7 +24,10 @@ export function bridgeTools(ctx: ToolContext): Tool[] {
       to_kind: PeerKind.optional().describe(
         'Instead of to: the agent kind to send to. Picks the one online peer of that kind that joined from this folder, and fails if there are none or several.',
       ),
-      text: z.string().trim().min(1, 'Message is empty.').describe('The message. Plain text or markdown.'),
+      text: z.string().optional().describe('The message. Plain text or markdown. Optional when report or attach is provided.'),
+      no_wake: z.boolean().optional().describe('Queue without waking the receiver; delivered on their next turn.'),
+      report: z.record(z.string(), z.string()).optional().describe('Compact key/value status report (e.g. { status: "done", gate: "green" }).'),
+      attach: z.array(z.string()).optional().describe('Absolute file paths to list as attachments (paths and sizes only, never inlined).'),
       as: PeerName.optional().describe(
         self ? `Ignored. This session is always "${self}".` : `Your own peer name: ${asHelp}. Required.`,
       ),
@@ -32,10 +36,12 @@ export function bridgeTools(ctx: ToolContext): Tool[] {
       const from = self ?? args.as
       if (!from) throw new Error(`"as" is missing. This server does not know who you are. Pass ${asHelp}.`)
       if ((args.to === undefined) === (args.to_kind === undefined)) throw new Error('pass one of "to" or "to_kind". Name a peer, or a kind to reach the one in this folder.')
+      const reportPairs = args.report ? Object.entries(args.report).map(([k, v]) => `${k}=${v}`) : []
+      const { text, warnings } = composeMessage({ text: args.text, report: reportPairs, attach: args.attach, to: args.to }, 'Message is empty. Pass text, report, or attach.')
       // The server runs in the agent's working folder, the same folder join records.
       const target = args.to !== undefined ? { to: args.to } : { toKind: args.to_kind, folder: process.cwd() }
-      const r = await request({ op: 'send', from, ...target, text: args.text, ...(ctx.sessions?.length ? { sessions: ctx.sessions } : {}) }, 'sent')
-      return formatSent(r.to ?? args.to ?? '', r)
+      const r = await request({ op: 'send', from, ...target, text, ...(args.no_wake ? { noWake: true } : {}), ...(ctx.sessions?.length ? { sessions: ctx.sessions } : {}) }, 'sent')
+      return [formatSent(r.to ?? args.to ?? '', r), ...(await warnings)].join('\n')
     },
   })
 

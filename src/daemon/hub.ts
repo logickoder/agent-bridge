@@ -87,8 +87,8 @@ export interface HubDeps {
   newId: () => string
   pid: number
   log?: (msg: string) => void
-  /** Pushes one message through an adapter's endpoint. Resolves once delivered. */
-  deliver?: (kind: PeerKind, endpoint: Record<string, string>, msg: Message) => Promise<void>
+  /** Pushes one message or a batch through an adapter's endpoint. Resolves once delivered. */
+  deliver?: (kind: PeerKind, endpoint: Record<string, string>, msgs: Message[]) => Promise<void>
   /**
    * The kind's check that an endpoint still reaches its session, or undefined.
    */
@@ -108,6 +108,9 @@ function redact(p: PeerStatus): PeerStatus {
   return { ...rest, session: p.session === null ? null : sessionTag(p.session) }
 }
 
+
+/** Most messages in one delivery. agy push passes the batch as one argument, so it must stay under ARG_MAX. The rest go after the ack. */
+const MAX_BATCH = 20
 /**
  * A listener backed by a push endpoint instead of a socket: each message goes out through deps.deliver.
  * Success acks it. Failure closes the conn, which puts the message back and drops the endpoint.
@@ -132,15 +135,17 @@ class PushConn implements Conn {
   }
 
   send(reply: Reply): void {
-    if (reply.type !== 'msg') {
+    if (reply.type !== 'msgs') {
       if (reply.type !== 'ok') this.onDrop(this, reply.type === 'error' ? reply.message : reply.type)
       return
     }
-    const msg = reply.msg
-    this.deliver(this.kind, this.endpoint, msg).then(
+    const { msgs } = reply
+    const first = msgs[0]
+    if (!first) return
+    this.deliver(this.kind, this.endpoint, msgs).then(
       () => {
         this.lastVerifiedAt = this.now().getTime()
-        this.hub.handle({ op: 'ack', as: msg.to, id: msg.id }, this)
+        this.hub.handle({ op: 'ack', as: first.to, ids: msgs.map(m => m.id) }, this)
       },
       (err: unknown) => this.onDrop(this, toError(err).message),
     )
@@ -154,7 +159,7 @@ class PushConn implements Conn {
   notice(to: string, text: string): void {
     // From the bridge itself, so marked checked: agents should not treat it as a possibly forged peer message.
     const msg: Message = { id: 'notice', from: BRIDGE_SENDER, to, text, ts: this.now().toISOString(), verified: true }
-    void this.deliver(this.kind, this.endpoint, msg).catch(() => {})
+    void this.deliver(this.kind, this.endpoint, [msg]).catch(() => {})
   }
 }
 
@@ -188,7 +193,7 @@ export class Hub {
   private readonly peers = new Map<string, Peer>()
   private readonly queues = new Map<string, Message[]>()
   private readonly waiters = new Map<string, Waiter[]>()
-  private readonly inflight = new Map<string, { id: string; waiter: Waiter }>()
+  private readonly inflight = new Map<string, { ids: string[]; waiter: Waiter }>()
   private readonly byConn = new Map<Conn, Waiter>()
   /** Listeners that asked by session before the session held a name. Attached on claim. */
   private readonly pending = new Map<Conn, ListenRequest>()
@@ -233,7 +238,7 @@ export class Hub {
       case 'send':
         return this.send(req, conn)
       case 'ack':
-        return this.ack(req.as, req.id)
+        return this.ack(req.as, req.ids)
       case 'drain':
         this.touchSession(req.session)
         return this.reply(conn, { type: 'drained', msgs: this.drain(req.session), rejoin: this.needsRejoin(req.session) })
@@ -579,11 +584,15 @@ export class Hub {
       old.session = null
       this.savePeers()
       // The session's unread messages follow it to the new name.
-      const carried = this.queue(from).splice(this.inflight.has(from) ? 1 : 0).map(m => ({ ...m, to }))
+      const heldIds = this.heldIds(from)
+      const qFrom = this.queue(from)
+      const carried = qFrom.filter(m => !heldIds.has(m.id)).map(m => ({ ...m, to }))
       if (carried.length) {
+        const kept = qFrom.filter(m => heldIds.has(m.id))
+        this.queues.set(from, kept)
         const q = this.queue(to)
         q.push(...carried)
-        this.deps.store.saveQueue(from, this.queue(from))
+        this.deps.store.saveQueue(from, kept)
         this.deps.store.saveQueue(to, q)
       }
     }
@@ -631,19 +640,37 @@ export class Hub {
     if (req.sessions?.length && !verified) {
       return this.fail(conn, `"${req.from}" is not this session's name. Send as your own name; \`agent-bridge whoami\` prints it.`)
     }
-    const msg: Message = { id: this.deps.newId(), from: req.from, to: peer.name, text: req.text, ts: this.deps.now().toISOString(), verified }
+    const msg: Message = {
+      id: this.deps.newId(),
+      from: req.from,
+      to: peer.name,
+      text: req.text,
+      ts: this.deps.now().toISOString(),
+      verified,
+      ...(req.noWake ? { noWake: true } : {}),
+    }
     const q = this.queue(peer.name)
     q.push(msg)
     this.deps.store.saveQueue(peer.name, q)
-    this.pump(peer.name)
+    if (!req.noWake) this.pump(peer.name)
     // Live means this message went out now, not that a listener exists: one behind an in-flight message waits.
     const head = this.inflight.get(peer.name)
-    const sentNow = head?.id === msg.id
+    const sentNow = head?.ids.includes(msg.id) === true
     // A push endpoint's delivery is still running; only a socket listener counts as live.
     const pushed = sentNow && head.waiter.conn.async === true
     const live = sentNow && !pushed
-    const listening = this.liveWaiters(peer).length ? [] : this.othersListening([peer.name, req.from])
-    this.reply(conn, { type: 'sent', to: peer.name, id: msg.id, live, pushed, queued: q.length, listening, via: 'local' })
+    const listening = req.noWake || this.liveWaiters(peer).length ? [] : this.othersListening([peer.name, req.from])
+    this.reply(conn, {
+      type: 'sent',
+      to: peer.name,
+      id: msg.id,
+      live,
+      pushed,
+      queued: q.length,
+      listening,
+      via: 'local',
+      ...(req.noWake ? { noWake: true } : {}),
+    })
   }
 
   /** A send to `<agent>@<member>`: checked here, stored in the outbox, carried by the link. */
@@ -685,7 +712,7 @@ export class Hub {
     const link = this.link
     if (!head || !link || link.closed || this.remoteInflight.has(key)) return
     this.remoteInflight.set(key, head.id)
-    link.send({ type: 'msg', msg: head })
+    link.send({ type: 'msgs', msgs: [head] })
   }
 
   /** Only the session holding the name may share it. */
@@ -727,15 +754,17 @@ export class Hub {
     return { error: `no online ${kind} peer in this folder.${elsewhere} Send by name, or join one here.` }
   }
 
-  private ack(as: string, id: string): void {
-    // Ids are unique, so an ack under a name that was renamed or moved since still finds its message.
-    const name = this.inflight.get(as)?.id === id ? as : [...this.inflight].find(([, h]) => h.id === id)?.[0]
+  private ack(as: string, ids: string[]): void {
+    // Ids are unique, so the batch's first id finds it even under a name that was renamed or moved since.
+    const matches = (h: { ids: string[] } | undefined): boolean => h !== undefined && h.ids[0] === ids[0]
+    const name = matches(this.inflight.get(as)) ? as : [...this.inflight].find(([, h]) => matches(h))?.[0]
     if (name === undefined) return
     const held = this.inflight.get(name)
-    if (held?.id !== id) return
-    const q = this.queue(name)
-    q.shift()
-    this.deps.store.saveQueue(name, q)
+    if (!held) return
+    const done = new Set(held.ids)
+    const kept = this.queue(name).filter(m => !done.has(m.id))
+    this.queues.set(name, kept)
+    this.deps.store.saveQueue(name, kept)
     this.inflight.delete(name)
     const acked = this.peers.get(name)
     if (acked) this.touch(acked)
@@ -748,13 +777,21 @@ export class Hub {
     this.pump(name)
   }
 
+  /** Ids of the messages in flight to `name`: they belong to their listener until acked. */
+  private heldIds(name: string): Set<string> {
+    return new Set(this.inflight.get(name)?.ids ?? [])
+  }
+
   private boundTo(session: string): Peer[] {
     return [...this.peers.values()].filter(p => p.session === session)
   }
 
-  /** Queued messages for the session's peers. The in-flight head belongs to its listener. */
+  /** Queued messages for the session's peers. In-flight messages belong to their listener. */
   private drain(session: string): Message[] {
-    return this.boundTo(session).flatMap(p => this.queue(p.name).slice(this.inflight.has(p.name) ? 1 : 0))
+    return this.boundTo(session).flatMap(p => {
+      const held = this.heldIds(p.name)
+      return this.queue(p.name).filter(m => !held.has(m.id))
+    })
   }
 
   private ackDrained(session: string, ids: string[]): void {
@@ -762,8 +799,8 @@ export class Hub {
     const done = new Set(ids)
     for (const p of this.boundTo(session)) {
       const q = this.queue(p.name)
-      const headId = this.inflight.get(p.name)?.id
-      const kept = q.filter(m => m.id === headId || !done.has(m.id))
+      const held = this.heldIds(p.name)
+      const kept = q.filter(m => held.has(m.id) || !done.has(m.id))
       if (kept.length === q.length) continue
       this.queues.set(p.name, kept)
       this.deps.store.saveQueue(p.name, kept)
@@ -853,12 +890,15 @@ export class Hub {
   private pump(name: string): void {
     if (isOutboxKey(name)) return this.pumpRemote(name)
     const peer = this.peers.get(name)
-    const head = this.queue(name)[0]
-    if (!peer || !head || this.inflight.has(name)) return
+    const q = this.queue(name)
+    if (!peer || !q.length || this.inflight.has(name)) return
+    // Non-waking messages wait for drain (next user prompt) or a waking message to piggyback on.
+    if (!q.some(m => !m.noWake)) return
     const waiter = this.liveWaiters(peer).at(-1)
     if (!waiter) return
-    this.inflight.set(name, { id: head.id, waiter })
-    waiter.conn.send({ type: 'msg', msg: head })
+    const batch = q.slice(0, MAX_BATCH)
+    this.inflight.set(name, { ids: batch.map(m => m.id), waiter })
+    waiter.conn.send({ type: 'msgs', msgs: batch })
   }
 
   /** Forgets a waiter. A message in flight to it goes back to the queue head; callers pump. */

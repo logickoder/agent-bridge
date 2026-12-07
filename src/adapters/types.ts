@@ -40,8 +40,8 @@ export interface Adapter {
    * so it survives a daemon restart. Requires `alive`.
    */
   persistEndpoint?: boolean
-  /** Pushes one message through an endpoint from pushEndpoint. Runs in the daemon. */
-  deliver?: (endpoint: Record<string, string>, msg: Message) => Promise<void>
+  /** Pushes one message or a batch through an endpoint from pushEndpoint. Runs in the daemon. */
+  deliver?: (endpoint: Record<string, string>, msgs: Message[]) => Promise<void>
   /** `agent-bridge mcp <kind>`: the MCP server this agent's client launches. */
   serveMcp: () => Promise<void>
   /** Extra CLI commands this agent needs (launcher, listener, hooks). Names must be unique across adapters. */
