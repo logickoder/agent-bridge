@@ -109,8 +109,26 @@ function redact(p: PeerStatus): PeerStatus {
 }
 
 
-/** Most messages in one delivery. agy push passes the batch as one argument, so it must stay under ARG_MAX. The rest go after the ack. */
+/**
+ * Most messages, and most bytes of text, in one delivery. agy push passes the batch as one argument, and Linux caps
+ * one argument at 128 KiB. A count alone is not enough: 20 network messages of MAX_REMOTE_TEXT each would fail every
+ * push. The first message always goes, alone if it must. The rest go after the ack.
+ */
 const MAX_BATCH = 20
+export const MAX_BATCH_BYTES = 96 * 1024
+
+/** The queue's head batch: at least one message, then more while both caps hold. */
+export function headBatch(q: readonly Message[]): Message[] {
+  const batch: Message[] = []
+  let bytes = 0
+  for (const m of q) {
+    const size = Buffer.byteLength(m.text)
+    if (batch.length && (batch.length >= MAX_BATCH || bytes + size > MAX_BATCH_BYTES)) break
+    batch.push(m)
+    bytes += size
+  }
+  return batch
+}
 /**
  * A listener backed by a push endpoint instead of a socket: each message goes out through deps.deliver.
  * Success acks it. Failure closes the conn, which puts the message back and drops the endpoint.
@@ -630,6 +648,11 @@ export class Hub {
     if (req.to !== undefined && isOutboxKey(req.to)) return this.sendRemote(req, req.to, conn)
     const to = req.toKind ? this.nearest(req.toKind, req.folder ?? '', req.from) : { name: req.to ?? '' }
     if ('error' in to) return this.fail(conn, to.error)
+    // Larger texts overflow one push argument (MAX_BATCH_BYTES) and cost the receiver its direct delivery.
+    const size = Buffer.byteLength(req.text)
+    if (size > MAX_BATCH_BYTES) {
+      return this.fail(conn, `The message is ${size} bytes. Messages are limited to ${MAX_BATCH_BYTES}. Put the content in a file and send its path with --attach.`)
+    }
     const peer = this.peers.get(to.name)
     if (!peer) {
       const known = [...this.peers.keys()].join(', ') || 'none yet'
@@ -896,7 +919,7 @@ export class Hub {
     if (!q.some(m => !m.noWake)) return
     const waiter = this.liveWaiters(peer).at(-1)
     if (!waiter) return
-    const batch = q.slice(0, MAX_BATCH)
+    const batch = headBatch(q)
     this.inflight.set(name, { ids: batch.map(m => m.id), waiter })
     waiter.conn.send({ type: 'msgs', msgs: batch })
   }

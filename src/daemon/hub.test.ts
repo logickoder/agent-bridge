@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { sessionTag } from '../names.js'
-import { Hub, type Conn, type Store } from './hub.js'
+import { headBatch, Hub, MAX_BATCH_BYTES, type Conn, type Store } from './hub.js'
 import type { Message, Peer, Reply, Request, SavedEndpoint } from '../schema.js'
 
 class FakeConn implements Conn {
@@ -1025,5 +1025,34 @@ describe('leave by session and push liveness', () => {
     expect(after?.online).toBe(false)
     // Session stays bound so `agy --continue` can still drain queued mail and trigger REJOIN.
     expect(after?.session).toBe('a1')
+  })
+})
+
+describe('headBatch', () => {
+  const m = (id: string, bytes: number): Message => ({ id, from: 'a', to: 'b', text: 'x'.repeat(bytes), ts: 't' })
+
+  it('stops at the byte budget, so network-sized messages cannot overflow one push argument', () => {
+    const q = Array.from({ length: 20 }, (_, i) => m(`m${i}`, 65536))
+    const batch = headBatch(q)
+    expect(batch).toHaveLength(1)
+    expect(batch.reduce((n, x) => n + x.text.length, 0)).toBeLessThanOrEqual(MAX_BATCH_BYTES)
+  })
+
+  it('still sends a single message larger than the budget alone', () => {
+    expect(headBatch([m('big', MAX_BATCH_BYTES + 1), m('next', 1)]).map(x => x.id)).toEqual(['big'])
+  })
+
+  it('caps small messages at 20', () => {
+    expect(headBatch(Array.from({ length: 30 }, (_, i) => m(`m${i}`, 10)))).toHaveLength(20)
+  })
+})
+
+describe('local send size', () => {
+  it('refuses a text over the batch budget and points to --attach', () => {
+    const { claim, send } = setup()
+    const name = claim('/p', 'agy', 'a1')
+    const r = send(name, 'x'.repeat(MAX_BATCH_BYTES + 1)).last()
+    expect(r?.type === 'error' && r.message).toMatch(/limited to 98304\. Put the content in a file and send its path with --attach\./)
+    expect(send(name, 'x'.repeat(MAX_BATCH_BYTES)).last()?.type).toBe('sent')
   })
 })
