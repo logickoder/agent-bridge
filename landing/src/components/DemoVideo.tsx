@@ -9,7 +9,7 @@ const POSTER_SET = `${asset('poster-800.webp')} 800w, ${POSTER} 1200w`;
 const frame =
   'relative block aspect-video overflow-hidden rounded-2xl border border-rule bg-surface shadow-[0_24px_80px_var(--glow)]';
 
-/** Poster first. The 2.3 MB video downloads only after the visitor presses play. */
+/** Poster first. The 2.5 MB video downloads only after the visitor presses play. */
 export function DemoVideo() {
   const [playing, setPlaying] = useState(false);
 

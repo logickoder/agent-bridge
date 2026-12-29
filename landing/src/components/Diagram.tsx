@@ -99,6 +99,9 @@ export function Diagram() {
               <Wire label="plugin" />
               <Box title="opencode" name="myapp-opencode" />
             </div>
+            <span className="col-span-2 text-center text-balance font-mono text-[12px] text-mute md:text-right">
+              also Codex, Copilot, Pi, Kiro
+            </span>
           </div>
         </div>
       </div>

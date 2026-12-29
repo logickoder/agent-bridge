@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 540" width="1120" height="540" role="img" aria-labelledby="title desc">
   <title id="title">How agent-bridge works</title>
-  <desc id="desc">On one machine: myapp-claude sends "ready for review" to myapp-agy, passing the text on stdin through a quoted heredoc with a random end marker. The local agent-bridge daemon queues it on disk for that peer, then wakes the idle Antigravity session through agentapi. opencode sessions are reached through a plugin the same way. Across machines, optional: share a session and it gets an address such as myapp-claude@amy. The same daemon seals each message end to end and sends it through a tunnel you host, which sees ciphertext only, to a teammate's daemon, which wakes planner@bob.</desc>
+  <desc id="desc">On one machine: myapp-claude sends "ready for review" to myapp-agy, passing the text on stdin through a quoted heredoc with a random end marker. The local agent-bridge daemon queues it on disk for that peer, then wakes the idle Antigravity session through agentapi. opencode sessions are reached through a plugin the same way. Codex, Copilot, Pi and Kiro sessions can join too. Across machines, optional: share a session and it gets an address such as myapp-claude@amy. The same daemon seals each message end to end and sends it through a tunnel you host, which sees ciphertext only, to a teammate's daemon, which wakes planner@bob.</desc>
   <!-- Same design as the diagram on logickoder.dev/agent-bridge (landing/src/components/Diagram.tsx). Keep the two in step. -->
   <style>
     .bg { fill: #ffffff; stroke: #d0d7de; }
@@ -110,6 +110,7 @@
   <rect x="914" y="162" width="174" height="76" rx="12" class="card"/>
   <text x="930" y="193" class="sans ink" font-size="16" font-weight="600">opencode</text>
   <text x="930" y="218" class="mono mute" font-size="13">myapp-opencode</text>
+  <text x="1088" y="259" class="mono mute" font-size="12" text-anchor="end">also Codex, Copilot, Pi, Kiro</text>
 
   <line x1="32" y1="272" x2="1088" y2="272" class="rule" stroke-dasharray="4 4"/>
 

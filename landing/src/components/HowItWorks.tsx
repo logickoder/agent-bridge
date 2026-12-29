@@ -5,6 +5,10 @@ const WAKES = [
   { agent: 'Claude Code', wake: "Push into the session's inbox socket", fallbacks: 'Plugin monitor, channel' },
   { agent: 'Antigravity', wake: <code>agy agentapi send-message</code>, fallbacks: 'Background listener, PreInvocation hook' },
   { agent: 'opencode', wake: 'Plugin prompts the session', fallbacks: 'None' },
+  { agent: 'Codex CLI', wake: <code>codex queue --resume</code>, fallbacks: 'None' },
+  { agent: 'GitHub Copilot CLI', wake: <>Extension <code>session.send()</code> (<code>--experimental</code>)</>, fallbacks: 'None' },
+  { agent: 'Pi', wake: <>Extension <code>pi.sendUserMessage()</code></>, fallbacks: 'None' },
+  { agent: 'Kiro CLI', wake: 'No idle wake; UserPromptSubmit hook drains on next turn', fallbacks: 'None' },
 ];
 
 export function HowItWorks() {

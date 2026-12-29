@@ -15,8 +15,9 @@ export function Hero() {
             Stop being the <span className="em">clipboard</span> between your coding agents.
           </h1>
           <p className="m-0 text-[17px] leading-[1.55] text-mute xs:text-[19px]">
-            Claude Code, Antigravity and opencode sessions message each other by name. Each message wakes the receiving
-            session in place, even when it is idle. No polling, no headless runs, no tmux.
+            Claude Code, Antigravity, opencode, Codex CLI, GitHub Copilot CLI, Pi and Kiro CLI sessions message each
+            other by name. Each message wakes the receiving session in place, even when it is idle (Kiro CLI gets it on
+            your next prompt). No polling, no headless runs, no tmux.
           </p>
           <InstallBox />
           <p className="-mt-2 mb-0 text-sm text-mute">
