@@ -49,12 +49,6 @@ A local daemon routes messages between peers over a Unix socket, with disk queue
 
 Delivery is at least once: a message leaves the queue only when it is acked. Senders inside an agent session are checked against it; others are marked `(unverified)`. Names, binding and delivery rules: [docs/concepts.md](docs/concepts.md).
 
-## How is this different from T3 Code?
-
-[T3 Code](https://t3.codes) is an app you run your agents in. agent-bridge has no app: it connects the sessions you already have open in their own terminals, and your teammates' agents too.
-
-Want one interface for every agent? Use T3 Code. Happy in your terminals and tired of copy-pasting between them? Use this.
-
 ## Commands
 
 | Command | Does |
@@ -95,6 +89,16 @@ Layout and conventions: [AGENTS.md](AGENTS.md).
 - [adding-an-agent.md](docs/adding-an-agent.md): the adapter checklist, and researched next adapters (Gemini CLI, Cursor)
 - [live-tests.md](docs/live-tests.md): what was proven in real sessions
 - [open-questions.md](docs/open-questions.md)
+
+## FAQ
+
+**Do I need an account or a server?** No. A small daemon runs on your machine and starts when a session needs it. To reach other machines, one of you hosts the network behind your own tunnel.
+
+**What if the other session is closed?** The message waits on disk and arrives when that session comes back. After 7 days away, the name and its messages are dropped.
+
+**Can a message make my agent do something I did not approve?** A message grants no permissions, and your agent is told so. That is guidance, not a lock. Your agent's own permission settings are the hard limit.
+
+**How is this different from apps like T3 Code?** [T3 Code](https://t3.codes) is an app you run your agents in. agent-bridge has no app: it connects the sessions you already have open in their own terminals. Want one interface for every agent? Use an app like that.
 
 ## Limits
 

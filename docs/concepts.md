@@ -39,7 +39,7 @@ A send from inside an agent session carries its session id, and the daemon accep
 
 It stops mislabeled and casual spoofing, such as an agent told to "send as lead". It is not a security boundary: every session runs as your OS user, so any of your processes that finds another session's id can send as it. `status` shows a tag instead of raw session ids so they are not one copy away.
 
-Message text is fenced between `--- message text` and `--- end of message text ---`, and lines inside that look like bridge metadata are escaped.
+Message text is fenced between `---msg---` and `---end---`, and lines inside that look like bridge metadata are escaped.
 
 ## Networks
 
