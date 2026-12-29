@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_CONFIG, ignoreAutoJoinFolder } from '../../config.js'
 import type { Message } from '../../schema.js'
-import { hookOutput, sessionStartOutput, type Drained } from './hook.js'
+import type { Drained } from '../../client/drain.js'
+import { hookOutput, sessionStartOutput } from './hook.js'
 
 const msg = (id: string): Message => ({ id, from: 'claude', to: 'agy', text: `text ${id}`, ts: '2026-11-02T00:00:00.000Z' })
 const drained = (msgs: Message[], rejoin = false): Drained => ({ msgs, rejoin, ack: vi.fn(async () => {}) })

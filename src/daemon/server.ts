@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import net from 'node:net'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { z } from 'zod'
 import { ADAPTERS } from '../adapters/index.js'
 import { Hub, type Conn } from './hub.js'
@@ -27,6 +28,9 @@ function socketConn(sock: net.Socket): Conn {
   }
 }
 
+/** Pause before asking again about an endpoint that looked gone. */
+const RECHECK_MS = 300
+
 export function runDaemon(): void {
   ensureHome()
   if (!acquireLock(DAEMON_LOCK, process.pid)) {
@@ -40,6 +44,9 @@ export function runDaemon(): void {
     net: { changed: () => netService?.changed() },
     probe: kind => ADAPTERS[kind].alive,
     persistEndpoint: kind => Boolean(ADAPTERS[kind].persistEndpoint),
+    recheckPause: () => sleep(RECHECK_MS),
+    queueOnly: kind => Boolean(ADAPTERS[kind].queueOnly),
+    noTurnStartFetch: kind => Boolean(ADAPTERS[kind].noTurnStartFetch),
     deliver: async (kind, endpoint, msgs) => {
       const deliver = ADAPTERS[kind].deliver
       if (!deliver) throw new Error(`${kind} has no push delivery.`)

@@ -1,17 +1,21 @@
 import { z } from 'zod'
-import type { BridgeConfig, Message } from '../../schema.js'
+import type { BridgeConfig } from '../../schema.js'
+import { drainSession, type Drained } from '../../client/drain.js'
 import { request } from '../../client/index.js'
 import { loadConfig, shouldAutoJoin } from '../../config.js'
 import { formatDrained } from './format.js'
 import { toError } from '../../lib/errors.js'
+import { runHookCommand, type HookOptions } from '../../lib/hook.js'
 import { logger } from '../../lib/log.js'
-import { parseHookInput, readStdin, writeLine } from '../../lib/wire.js'
+import { parseHookInput } from '../../lib/wire.js'
 import { sessionTag } from '../../names.js'
 
 /** Hard cap so a slow or missing daemon never stalls agy. */
 const HOOK_BUDGET_MS = 1500
 
 const log = logger('hook')
+
+const HOOK: HookOptions = { budgetMs: HOOK_BUDGET_MS, log, fallback: '{}' }
 
 const REJOIN =
   '[agent-bridge] Direct delivery to this session is off (the bridge daemon restarted). Run `agent-bridge join --kind agy` in the foreground to restore it, then carry on with what the user asked.'
@@ -26,14 +30,6 @@ const HookInput = z
     workspacePaths: z.array(z.string().min(1)).optional(),
   })
   .loose()
-
-/** Messages shown to this session, and how to remove them from the queue once they are printed. */
-export interface Drained {
-  msgs: Message[]
-  /** The daemon has no push endpoint for this session. Ask agy to run join again. */
-  rejoin: boolean
-  ack: () => Promise<void>
-}
 
 export interface HookResult {
   out: object
@@ -67,25 +63,11 @@ export async function hookOutput(stdin: string, drain: (session: string) => Prom
  * agy PreInvocation hook. Must never stall agy: hard time cap, `{}` on any failure.
  * Messages leave the queue only after they are printed. If the cap hits first, they stay queued.
  */
-export async function runHook(): Promise<void> {
-  let printed = false
-  const print = (out: object): Promise<void> => {
-    if (printed) return Promise.resolve()
-    printed = true
-    return new Promise(resolve => writeLine(process.stdout, out, resolve))
-  }
-  setTimeout(() => void print({}).then(() => process.exit(0)), HOOK_BUDGET_MS).unref()
-  const { out, ack } = await hookOutput(await readStdin(), async session => {
-    const { msgs, rejoin } = await request({ op: 'drain', session }, 'drained', { spawnDaemon: false })
-    const ids = msgs.map(m => m.id)
-    return { msgs, rejoin, ack: () => request({ op: 'ack-drained', session, ids }, 'ok', { spawnDaemon: false }).then(() => {}) }
-  })
-  if (printed) return process.exit(0)
-  await print(out)
-  // Not acked means shown again next turn: a duplicate, never a loss.
-  await ack?.().catch((err: unknown) => log(`ack failed, messages will show again: ${toError(err).message}`))
-  process.exit(0)
-}
+export const runHook = (): Promise<void> =>
+  runHookCommand(async stdin => {
+    const { out, ack } = await hookOutput(stdin, drainSession)
+    return { text: JSON.stringify(out), after: ack }
+  }, HOOK)
 
 /** What SessionStart prints for a given stdin, config, and online check. Never throws. */
 export async function sessionStartOutput(
@@ -105,23 +87,15 @@ export async function sessionStartOutput(
  * agy SessionStart hook. Asks agy to run `join --kind agy` once when auto-join is enabled for this folder.
  * Hooks do not receive ANTIGRAVITY_LS_ADDRESS or ANTIGRAVITY_CSRF_TOKEN, so join must run via run_command.
  */
-export async function runSessionStart(): Promise<void> {
-  let printed = false
-  const print = (out: object): Promise<void> => {
-    if (printed) return Promise.resolve()
-    printed = true
-    return new Promise(resolve => writeLine(process.stdout, out, resolve))
-  }
-  setTimeout(() => void print({}).then(() => process.exit(0)), HOOK_BUDGET_MS).unref()
-  const out = await sessionStartOutput(await readStdin(), {
-    config: loadConfig,
-    isOnline: async session => {
-      const { peers } = await request({ op: 'status' }, 'status', { spawnDaemon: false })
-      const tag = sessionTag(session)
-      return peers.some(p => p.session === tag && p.online)
-    },
-  })
-  if (printed) return process.exit(0)
-  await print(out)
-  process.exit(0)
-}
+export const runSessionStart = (): Promise<void> =>
+  runHookCommand(async stdin => {
+    const out = await sessionStartOutput(stdin, {
+      config: loadConfig,
+      isOnline: async session => {
+        const { peers } = await request({ op: 'status' }, 'status', { spawnDaemon: false })
+        const tag = sessionTag(session)
+        return peers.some(p => p.session === tag && p.online)
+      },
+    })
+    return { text: JSON.stringify(out) }
+  }, HOOK)

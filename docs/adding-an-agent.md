@@ -24,6 +24,5 @@ An adapter answers three questions for its agent.
 
 ## Next adapters (researched, not built)
 
-- **Codex CLI.** The TUI runs on a local app-server daemon (unless `--no-daemon`): JSON-RPC over a WebSocket on a Unix socket under `/tmp/codex-daemon-<uid>/`. An adapter would `initialize`, find the thread with `thread/loaded/list` and `thread/read`, then `turn/start {threadId, input}` when idle or `turn/steer {threadId, expectedTurnId, input}` mid-turn. Sources: learn.chatgpt.com/docs/app-server, agent-intercom `docs/live-push.md` (MIT), openai/codex#11415. Untested here. Access (OpenAI pricing page, 2026-11-02): the CLI needs ChatGPT Plus ($20/month) or an API key; Free and Go list only the desktop app. Whether the desktop app runs the same daemon is unverified.
 - **Gemini CLI.** Hooks only: `AfterAgent` with `decision: "deny"` keeps a turn going, but nothing wakes an idle session.
 - **Cursor CLI.** ACP over stdio for headless use only; no live-session path found.

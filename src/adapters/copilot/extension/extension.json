@@ -1,0 +1,53 @@
+{
+  "$schema": "@microsoft/copilot-sdk/extension-manifest.schema.json",
+  "schemaVersion": 1,
+  "initialization": "module",
+  "tools": [
+    {
+      "name": "bridge_join",
+      "description": "Join agent-bridge, linking this Copilot CLI session to other agent sessions as named peers. Call when the user asks to join the bridge, optionally with a name. Calling it again renames this session.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "Peer name. Omit for the automatic <folder>-copilot." },
+          "take": { "type": "boolean", "description": "Take a name already online in another session. Only when the user asks." }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "bridge_send",
+      "description": "Send a message to another peer on agent-bridge. Call bridge_join first.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "to": { "type": "string", "description": "Peer name or <agent>@<member> remote address." },
+          "to_kind": { "type": "string", "description": "Instead of to: agent kind in this folder, as `bridge_peers` shows it." },
+          "text": { "type": "string", "description": "Message text." },
+          "no_wake": { "type": "boolean", "description": "Queue without waking the receiver, which may not see it for hours. Only for news that needs no action and can wait (acks, FYI). Leave it out for a request, a question, or anything they should know now." }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "bridge_peers",
+      "description": "List peers currently online on agent-bridge (pass all: true to include offline peers).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "all": { "type": "boolean", "description": "Include offline peers and queue sizes." }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "bridge_leave",
+      "description": "Leave agent-bridge and stop receiving messages in this Copilot CLI session.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    }
+  ]
+}

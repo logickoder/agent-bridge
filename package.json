@@ -1,7 +1,7 @@
 {
   "name": "@logickoder/agent-bridge",
-  "version": "0.2.6",
-  "description": "Live messaging between agent CLI sessions (Claude Code, Antigravity, opencode). Each message wakes the receiving session in place.",
+  "version": "0.2.7",
+  "description": "Live messaging between agent CLI sessions (Claude Code, Antigravity, opencode, Codex CLI, GitHub Copilot CLI, Pi, Kiro CLI). Each message wakes the receiving session in place (Kiro CLI gets it on your next prompt).",
   "author": {
     "name": "Jeffery Orazulike",
     "email": "jeffery@logickoder.dev",
@@ -42,6 +42,10 @@
     "dist",
     "src/adapters/agy/skill",
     "src/adapters/claude/plugin",
+    "src/adapters/codex/skill",
+    "src/adapters/copilot/extension",
+    "src/adapters/pi/extension",
+    "src/adapters/kiro/skill",
     ".claude-plugin",
     "docs/assets/logo.svg",
     "docs/assets/how-it-works.svg"
@@ -54,6 +58,10 @@
     "antigravity",
     "agy",
     "opencode",
+    "codex",
+    "copilot-cli",
+    "pi-coding-agent",
+    "kiro-cli",
     "ai-agents",
     "agent-to-agent",
     "cli"

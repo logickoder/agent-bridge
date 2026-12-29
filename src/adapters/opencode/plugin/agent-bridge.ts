@@ -16,6 +16,8 @@ import type { Readable } from 'node:stream'
 
 const CLI = process.env['AGENT_BRIDGE_BIN'] ?? 'agent-bridge'
 const SESSION_ENV = 'OPENCODE_SESSION_ID'
+const RESTART_MS = 1_000
+const MAX_RESTART_MS = 30_000
 
 export interface ToolResult {
   content: string
@@ -101,8 +103,17 @@ function parseSessionEvent(value: unknown): { type: string; sessionID: string; i
 
 /** Runs the CLI to completion and returns stdout, writing `input` to its stdin. Rejects with stderr on failure. */
 export type Exec = (args: string[], env: NodeJS.ProcessEnv, cwd: string, input?: string) => Promise<string>
-/** Starts a long-running CLI process. */
-export type Spawn = (env: NodeJS.ProcessEnv, cwd: string) => { stdout: Readable; kill: () => void }
+/** Starts a long-running CLI process. `onEnd` runs after its last line, or when it could not start. It may run twice. */
+export type Spawn = (env: NodeJS.ProcessEnv, cwd: string, onEnd: () => void) => { stdout: Readable; kill: () => void }
+
+/** A joined session's stream. */
+interface Stream {
+  kill: () => void
+  /** How long to wait before starting it again, should it die. */
+  delay: number
+  /** Set while it is down and waiting to start again. */
+  restart?: NodeJS.Timeout
+}
 
 const realExec: Exec = (args, env, cwd, input) =>
   new Promise((resolve, reject) => {
@@ -115,9 +126,11 @@ const realExec: Exec = (args, env, cwd, input) =>
     child.stdin?.end(input ?? '')
   })
 
-const realSpawn: Spawn = (env, cwd) => {
+const realSpawn: Spawn = (env, cwd, onEnd) => {
   // stdin stays open as a pipe: when opencode exits, it closes and the stream exits too.
   const child = spawnChild(CLI, ['opencode-stream'], { env, cwd, stdio: ['pipe', 'pipe', 'ignore'] })
+  child.on('error', onEnd)
+  child.on('close', onEnd)
   return { stdout: child.stdout, kill: () => child.kill() }
 }
 
@@ -133,15 +146,31 @@ export function createPlugin(deps: { exec: Exec; spawn: Spawn; shouldAutoJoin?: 
     id: 'agent-bridge',
     async setup(ctx: Ctx) {
       const names = new Map<string, string>()
-      const streams = new Map<string, () => void>()
+      const streams = new Map<string, Stream>()
       const envFor = (sessionID: string): NodeJS.ProcessEnv => ({ ...process.env, [SESSION_ENV]: sessionID })
       const cwd = ctx.location.directory
       const autoJoinCheck = deps.shouldAutoJoin ?? (dir => shouldAutoJoinFromFile(dir))
 
-      const startStream = (sessionID: string): void => {
-        if (streams.has(sessionID)) return
-        const child = deps.spawn(envFor(sessionID), cwd)
-        streams.set(sessionID, child.kill)
+      const stopStream = (sessionID: string): void => {
+        const stream = streams.get(sessionID)
+        streams.delete(sessionID)
+        clearTimeout(stream?.restart)
+        stream?.kill()
+      }
+
+      const startStream = (sessionID: string, delay = RESTART_MS): void => {
+        const current = streams.get(sessionID)
+        if (current && !current.restart) return
+        clearTimeout(current?.restart)
+        const stream: Stream = { kill: () => {}, delay }
+        streams.set(sessionID, stream)
+        // The stream says so before it ends for good, and stopStream forgets it. Ending any other way (a crash, a
+        // kill, a CLI missing during an upgrade) would silence the session, so start it again.
+        const child = deps.spawn(envFor(sessionID), cwd, () => {
+          if (streams.get(sessionID) !== stream || stream.restart) return
+          stream.restart = setTimeout(() => startStream(sessionID, Math.min(stream.delay * 2, MAX_RESTART_MS)), stream.delay)
+        })
+        stream.kill = child.kill
         createInterface({ input: child.stdout }).on('line', line => {
           let parsed: unknown
           try {
@@ -151,7 +180,9 @@ export function createPlugin(deps: { exec: Exec; spawn: Spawn; shouldAutoJoin?: 
           }
           const event = StreamLine(parsed)
           if (!event) return
-          if (event.type !== 'message') streams.delete(sessionID)
+          stream.delay = RESTART_MS
+          // A late line from an older stream must not forget the current one.
+          if (event.type !== 'message' && streams.get(sessionID) === stream) streams.delete(sessionID)
           void ctx.session.prompt({ sessionID, text: event.text }).catch(() => {})
         })
       }
@@ -221,8 +252,7 @@ export function createPlugin(deps: { exec: Exec; spawn: Spawn; shouldAutoJoin?: 
               } else if (ev.type === 'session.deleted') {
                 if (ev.directory && realFolder(ev.directory) !== realFolder(cwd)) continue
                 if (!streams.has(ev.sessionID) && !names.has(ev.sessionID)) continue
-                streams.get(ev.sessionID)?.()
-                streams.delete(ev.sessionID)
+                stopStream(ev.sessionID)
                 names.delete(ev.sessionID)
                 await deps.exec(['leave', '--session', ev.sessionID], envFor(ev.sessionID), cwd).catch((err: unknown) =>
                   logErr(`auto-leave failed: ${errMsg(err)}`),
@@ -239,7 +269,7 @@ export function createPlugin(deps: { exec: Exec; spawn: Spawn; shouldAutoJoin?: 
         editor.add({
           name: 'bridge_join',
           description:
-            'Join agent-bridge, which links this opencode session to other agent sessions (Claude Code, agy, other opencode sessions) as named peers. Call when the user asks to join the bridge, optionally with a name. Calling it again with a new name renames this session.',
+            'Join agent-bridge, which links this opencode session to other agent sessions (Claude Code, agy, Codex, Copilot, Pi, Kiro, other opencode sessions) as named peers. Call when the user asks to join the bridge, optionally with a name. Calling it again with a new name renames this session.',
           input: {
             type: 'object',
             properties: {
@@ -256,14 +286,14 @@ export function createPlugin(deps: { exec: Exec; spawn: Spawn; shouldAutoJoin?: 
         editor.add({
           name: 'bridge_send',
           description:
-            'Send a message to another peer on agent-bridge. Use bridge_join first. Run `agent-bridge status` to see peer names. Pass to, or to_kind to reach the one online peer of that kind in this folder. Use no_wake for acks/FYI.',
+            'Send a message to another peer on agent-bridge. Use bridge_join first. Run `agent-bridge status` to see peer names. Pass to, or to_kind to reach the one online peer of that kind in this folder. Use no_wake only for acks/FYI that need no action.',
           input: {
             type: 'object',
             properties: {
               to: { type: 'string', description: "Peer name, or <agent>@<member> for another user's agent on your network" },
-              to_kind: { type: 'string', description: 'Instead of to: an agent kind (claude, agy, opencode)' },
+              to_kind: { type: 'string', description: 'Instead of to: an agent kind, as bridge_peers shows it' },
               text: { type: 'string', description: 'The message (optional if report or attach is given)' },
-              no_wake: { type: 'boolean', description: 'Queue without waking the receiver; delivered on their next turn' },
+              no_wake: { type: 'boolean', description: 'Queue without waking the receiver, which may not see it for hours. Only for news that needs no action and can wait (acks, FYI). Leave it out for a request, a question, or anything they should know now.' },
               report: {
                 type: 'object',
                 additionalProperties: { type: 'string' },
@@ -319,8 +349,7 @@ export function createPlugin(deps: { exec: Exec; spawn: Spawn; shouldAutoJoin?: 
           execute: async (_input, context) => {
             const name = requireName(context.sessionID)
             const out = await deps.exec(['leave', name], envFor(context.sessionID), cwd)
-            streams.get(context.sessionID)?.()
-            streams.delete(context.sessionID)
+            stopStream(context.sessionID)
             names.delete(context.sessionID)
             return { content: out }
           },
@@ -329,7 +358,7 @@ export function createPlugin(deps: { exec: Exec; spawn: Spawn; shouldAutoJoin?: 
 
       return () => {
         ac.abort()
-        for (const kill of streams.values()) kill()
+        for (const sessionID of [...streams.keys()]) stopStream(sessionID)
       }
     },
   }

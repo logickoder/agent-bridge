@@ -1,9 +1,8 @@
-import { spawn } from 'node:child_process'
-import net from 'node:net'
 import path from 'node:path'
 import { z } from 'zod'
 import type { Message } from '../../schema.js'
 import { onPath } from '../../lib/config.js'
+import { probeConnect, runProcess, type Liveness } from '../../lib/process.js'
 import { formatPushed } from './format.js'
 import { SESSION_ENV } from './names.js'
 
@@ -16,7 +15,6 @@ import { SESSION_ENV } from './names.js'
 const DELIVER_TIMEOUT_MS = 10_000
 
 export type Run = (exe: string, args: string[], env: NodeJS.ProcessEnv) => Promise<{ code: number | null; stdout: string }>
-
 
 /** The push endpoint for this agy conversation, if run_command's environment has everything agentapi needs. */
 export function endpointFromEnv(
@@ -33,17 +31,6 @@ export function endpointFromEnv(
 
 const Endpoint = z.object({ address: z.string(), token: z.string(), conversation: z.string(), agy: z.string() })
 const AgentApiOutput = z.object({ error: z.string().optional() }).loose()
-
-const runProcess: Run = (exe, args, env) =>
-  new Promise((resolve, reject) => {
-    const child = spawn(exe, args, { env, stdio: ['ignore', 'pipe', 'pipe'], timeout: DELIVER_TIMEOUT_MS })
-    let stdout = ''
-    child.stdout.setEncoding('utf8').on('data', (d: string) => {
-      stdout += d
-    })
-    child.on('error', reject)
-    child.on('close', code => resolve({ code, stdout }))
-  })
 
 /** Delivers one message or a batch. The token travels in the child's environment, never in its arguments. */
 export const deliverWith =
@@ -66,9 +53,7 @@ export const deliverWith =
     if (out.success && out.data.error) throw new Error(`agy agentapi send-message: ${out.data.error}`)
   }
 
-export const deliver = deliverWith(runProcess)
-
-const PROBE_TIMEOUT_MS = 200
+export const deliver = deliverWith((exe, args, env) => runProcess(exe, args, env, DELIVER_TIMEOUT_MS))
 
 /** Parses `host:port` (including IPv6 `[::1]:port`) from `ANTIGRAVITY_LS_ADDRESS`. */
 export function parseAddress(address: string): { host: string; port: number } | undefined {
@@ -80,29 +65,16 @@ export function parseAddress(address: string): { host: string; port: number } | 
   return { host, port }
 }
 
-export type ProbeConnect = (host: string, port: number) => Promise<boolean>
+export type ProbeConnect = (host: string, port: number) => Promise<Liveness>
 
-const tcpAlive: ProbeConnect = (host, port) =>
-  new Promise(resolve => {
-    const sock = net.createConnection({ host, port })
-    const done = (ok: boolean) => {
-      clearTimeout(timer)
-      sock.destroy()
-      resolve(ok)
-    }
-    const timer = setTimeout(() => done(false), PROBE_TIMEOUT_MS)
-    sock.once('connect', () => done(true))
-    sock.once('error', () => done(false))
-  })
-
-/** True if the session's local agentapi port is still accepting connections. Never persists credentials. */
+/** Whether the session's local agentapi port still accepts connections. Never persists credentials. */
 export const aliveWith =
   (connect: ProbeConnect) =>
-  async (endpoint: Record<string, string>): Promise<boolean> => {
+  async (endpoint: Record<string, string>): Promise<Liveness> => {
     const addr = endpoint['address']
     const parsed = addr ? parseAddress(addr) : undefined
-    if (!parsed) return false
+    if (!parsed) return 'gone'
     return connect(parsed.host, parsed.port)
   }
 
-export const alive = aliveWith(tcpAlive)
+export const alive = aliveWith((host, port) => probeConnect({ host, port }))

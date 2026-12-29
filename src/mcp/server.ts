@@ -16,13 +16,14 @@ const RpcMessage = z.object({
   params: z.unknown().optional(),
 })
 const InitializeParams = z.object({ protocolVersion: z.string().optional() }).loose()
-const CallParams = z.object({ name: z.string(), arguments: z.unknown().optional() })
+const CallParams = z.object({ name: z.string(), arguments: z.unknown().optional(), _meta: z.unknown().optional() })
 
 export interface Tool {
   name: string
   description: string
   inputSchema: Record<string, unknown>
-  call(args: unknown): Promise<string>
+  /** `meta`: the request's `_meta`, where some clients say which session is calling. */
+  call(args: unknown, meta?: unknown): Promise<string>
 }
 
 /** Builds a tool whose arguments are validated by a zod schema. */
@@ -30,16 +31,16 @@ export function defineTool<S extends z.ZodType>(spec: {
   name: string
   description: string
   args: S
-  run: (args: z.infer<S>) => Promise<string>
+  run: (args: z.infer<S>, meta: unknown) => Promise<string>
 }): Tool {
   return {
     name: spec.name,
     description: spec.description,
     inputSchema: z.toJSONSchema(spec.args),
-    async call(raw) {
+    async call(raw, meta) {
       const parsed = spec.args.safeParse(raw ?? {})
       if (!parsed.success) throw new Error(`invalid arguments: ${z.prettifyError(parsed.error)}`)
-      return spec.run(parsed.data)
+      return spec.run(parsed.data, meta)
     },
   }
 }
@@ -93,7 +94,7 @@ export function createMcpHandler(spec: McpSpec): (raw: unknown) => Promise<RpcOu
         const tool = spec.tools.find(t => t.name === call.data.name)
         if (!tool) return error(INVALID_PARAMS, `unknown tool "${call.data.name}".`)
         try {
-          return result({ content: [{ type: 'text', text: await tool.call(call.data.arguments) }] })
+          return result({ content: [{ type: 'text', text: await tool.call(call.data.arguments, call.data._meta) }] })
         } catch (err) {
           const text = toError(err).message
           return result({ content: [{ type: 'text', text }], isError: true })

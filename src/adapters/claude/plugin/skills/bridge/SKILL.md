@@ -1,6 +1,6 @@
 ---
 name: bridge
-description: Join agent-bridge, which links this Claude Code session to other agent sessions (other Claude sessions, agy, opencode) as named peers, and to other people's agents on a network. Use when the user types /bridge, /bridge <name>, /bridge off, /bridge share, /bridge unshare, /bridge invite or /bridge connect, or asks to connect to, message, rename, share or invite on the bridge.
+description: Join agent-bridge, which links this Claude Code session to other agent sessions (other Claude sessions, agy, opencode, Codex, Copilot, Pi, Kiro) as named peers, and to other people's agents on a network. Use when the user types /bridge, /bridge <name>, /bridge off, /bridge share, /bridge unshare, /bridge invite or /bridge connect, or asks to connect to, message, rename, share or invite on the bridge.
 argument-hint: "[name|off|share|unshare|invite|connect]"
 ---
 

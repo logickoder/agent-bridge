@@ -22,7 +22,11 @@ describe('takeFlag', () => {
 describe('peerKind', () => {
   it('parses a kind id, and names the kinds when it cannot', () => {
     expect(peerKind('agy', '--to-kind')).toBe('agy')
-    expect(() => peerKind('codex', '--to-kind')).toThrow('--to-kind "codex" is not a kind. Kinds: claude, agy, opencode.')
+    expect(peerKind('codex', '--to-kind')).toBe('codex')
+    expect(peerKind('copilot', '--to-kind')).toBe('copilot')
+    expect(peerKind('pi', '--to-kind')).toBe('pi')
+    expect(peerKind('kiro', '--to-kind')).toBe('kiro')
+    expect(() => peerKind('bogus', '--to-kind')).toThrow('--to-kind "bogus" is not a kind. Kinds: claude, agy, opencode, codex, copilot, pi, kiro.')
     expect(() => peerKind(undefined, '--to-kind')).toThrow('--to-kind is missing a kind.')
   })
 })

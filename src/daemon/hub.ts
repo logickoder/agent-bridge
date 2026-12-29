@@ -1,5 +1,6 @@
 import { BRIDGE_SENDER, verifyHint } from '../format.js'
 import { toError } from '../lib/errors.js'
+import type { Liveness } from '../lib/process.js'
 import { autoBase, inFamily, nextFree, sessionTag } from '../names.js'
 import { MAX_REMOTE_TEXT, RemoteAddress, splitAddress, type Message, type NetworkStatus, type Origin, type Peer, type PeerKind, type PeerStatus, type RemotePeer, type Reply, type Request, type SavedEndpoint } from '../schema.js'
 
@@ -13,16 +14,17 @@ const RESERVED = `"${BRIDGE_SENDER}" is reserved for notices from the bridge its
 const PERSIST_SEEN_MS = 3600_000
 /** Minimum gap between on-demand push-endpoint liveness sweeps. */
 const PROBE_COOLDOWN_MS = 3_000
-/** Short pause before retrying a failed liveness probe so a transient stall does not drop direct delivery. */
-const PROBE_RETRY_DELAY_MS = 100
 /** At most this many messages from the network wait per local peer. More are left with the sender's host. */
 export const REMOTE_QUEUE_CAP = 50
 
 /** A shared agent as members see it, in presence. */
 export interface SharedPeer {
   name: string
-  kind: PeerKind
+  /** A local peer's kind, or whatever another member calls its own. */
+  kind: string
   online: boolean
+  /** Joined, cannot be woken, reads its queue next turn. */
+  nextTurn?: boolean | undefined
 }
 
 /** An outbox key, `<agent>@<member>`: a queue for another user's agent, not a local peer. */
@@ -92,12 +94,18 @@ export interface HubDeps {
   /**
    * The kind's check that an endpoint still reaches its session, or undefined.
    */
-  probe?: (kind: PeerKind) => ((endpoint: Record<string, string>) => Promise<boolean>) | undefined
+  probe?: (kind: PeerKind) => ((endpoint: Record<string, string>) => Promise<Liveness>) | undefined
   /**
    * True when the kind's endpoints hold no credential and are safe to persist to disk.
    * Defaults to `false` when omitted so credential-bearing endpoints are never written by mistake.
    */
   persistEndpoint?: (kind: PeerKind) => boolean
+  /** True when the kind never listens and only reads its queue at its next turn, so it never shows online. */
+  queueOnly?: (kind: PeerKind) => boolean
+  /** True when nothing fetches the kind's queue at the start of a turn. */
+  noTurnStartFetch?: (kind: PeerKind) => boolean
+  /** Waits before a check that said `gone` is run again. Omitted: the first answer counts. */
+  recheckPause?: () => Promise<void>
   /** Told when the set of shared peers or their online state may have changed, so the link can publish it. */
   net?: { changed(): void }
 }
@@ -368,7 +376,7 @@ export class Hub {
 
   /** What the link publishes to other members. Names and kinds only: never folders or sessions. */
   sharedPeers(): SharedPeer[] {
-    return [...this.peers.values()].filter(p => p.shared).map(p => ({ name: p.name, kind: p.kind, online: this.liveWaiters(p).length > 0 }))
+    return [...this.peers.values()].filter(p => p.shared).map(p => ({ name: p.name, kind: p.kind, ...this.reach(p) }))
   }
 
   /**
@@ -388,10 +396,25 @@ export class Hub {
     if (dropped) this.deps.log?.(`dropped ${dropped} outbox message(s)${member === undefined ? '' : ` for ${member}`}: ${why}`)
   }
 
+  /** Joined, but of a kind that only reads its queue at its next turn. */
+  private readsNextTurn(peer: Peer): boolean {
+    return peer.session !== null && this.deps.queueOnly?.(peer.kind) === true
+  }
+
+  /** For the sender of a non-waking message: what is unusual about when this peer reads it. */
+  private reads(peer: Peer): { reads?: 'bridge-use' | 'cannot-wake' } {
+    if (this.deps.queueOnly?.(peer.kind)) return { reads: 'cannot-wake' }
+    return this.deps.noTurnStartFetch?.(peer.kind) ? { reads: 'bridge-use' } : {}
+  }
+
+  private reach(peer: Peer): { online: boolean; nextTurn?: boolean } {
+    return { online: this.liveWaiters(peer).length > 0, ...(this.readsNextTurn(peer) ? { nextTurn: true } : {}) }
+  }
+
   status(): PeerStatus[] {
     return [...this.peers.values()].map(p => ({
       ...p,
-      online: this.liveWaiters(p).length > 0,
+      ...this.reach(p),
       queued: this.queue(p.name).length,
     }))
   }
@@ -460,16 +483,17 @@ export class Hub {
 
   /**
    * Restores saved endpoints whose session is still there, so it receives without rejoining. Each is checked
-   * before it is attached: a closed session's socket path can be reused by another session.
+   * before it is attached: a closed session's socket path can be reused by another session. One whose check could
+   * not tell is kept: `deliver` makes its own checks, and a failed delivery drops it.
    */
   private async restore(endpoints: SavedEndpoint[]): Promise<void> {
     const deliver = this.deps.deliver
     const checks = await Promise.all(
       endpoints.map(async e => {
-        const probe = this.deps.probe?.(e.kind)
         // A session that holds no name any more has nothing to receive for.
         const held = this.nameOf(e.session, e.kind) !== undefined
-        return { e, ok: deliver !== undefined && probe !== undefined && held && (await probe(e.endpoint).catch(() => false)) }
+        const checkable = this.deps.probe?.(e.kind) !== undefined
+        return { e, ok: deliver !== undefined && checkable && held && (await this.liveness(e.kind, e.endpoint)) !== 'gone' }
       }),
     )
     for (const { e, ok } of checks) {
@@ -480,6 +504,20 @@ export class Hub {
     const gone = checks.filter(c => !c.ok)
     for (const { e } of gone) this.deps.log?.(`saved endpoint for session ${sessionTag(e.session)} is gone: dropped.`)
     if (gone.length) this.saveEndpoints()
+  }
+
+  /**
+   * A kind without a check counts as alive. A check that throws tells us nothing. `gone` is asked twice: an agent
+   * that restarts its server or renews a lock looks gone for a moment, and dropping its endpoint needs a rejoin.
+   */
+  private async liveness(kind: PeerKind, endpoint: Record<string, string>): Promise<Liveness> {
+    const probe = this.deps.probe?.(kind)
+    if (!probe) return 'alive'
+    const check = (): Promise<Liveness> => probe(endpoint).catch(() => 'unknown' as const)
+    const found = await check()
+    if (found !== 'gone' || !this.deps.recheckPause) return found
+    await this.deps.recheckPause()
+    return check()
   }
 
   /** Writes the saved endpoints: every live one whose kind holds no credential. */
@@ -682,7 +720,8 @@ export class Hub {
     // A push endpoint's delivery is still running; only a socket listener counts as live.
     const pushed = sentNow && head.waiter.conn.async === true
     const live = sentNow && !pushed
-    const listening = req.noWake || this.liveWaiters(peer).length ? [] : this.othersListening([peer.name, req.from])
+    // A peer that reads its queue next turn is not gone either: no one else to suggest.
+    const listening = req.noWake || this.liveWaiters(peer).length || this.readsNextTurn(peer) ? [] : this.othersListening([peer.name, req.from])
     this.reply(conn, {
       type: 'sent',
       to: peer.name,
@@ -692,7 +731,7 @@ export class Hub {
       queued: q.length,
       listening,
       via: 'local',
-      ...(req.noWake ? { noWake: true } : {}),
+      ...(req.noWake ? { noWake: true, ...this.reads(peer) } : {}),
     })
   }
 
@@ -752,7 +791,7 @@ export class Hub {
 
   private remotePeers(): RemotePeer[] {
     return (this.net?.members ?? []).flatMap(m =>
-      m.peers.map(p => ({ address: `${p.name}@${m.handle}`, member: m.handle, kind: p.kind, online: p.online, keyVerified: m.keyVerified, blocked: m.blocked })),
+      m.peers.map(p => ({ address: `${p.name}@${m.handle}`, member: m.handle, kind: p.kind, online: p.online, ...(p.nextTurn ? { nextTurn: true } : {}), keyVerified: m.keyVerified, blocked: m.blocked })),
     )
   }
 
@@ -768,13 +807,17 @@ export class Hub {
 
   /** The one online peer of `kind`, other than the sender, that joined from `folder`. None or several: why. */
   private nearest(kind: PeerKind, folder: string, from: string): { name: string } | { error: string } {
-    const online = [...this.peers.values()].filter(p => p.kind === kind && p.name !== from && this.liveWaiters(p).length > 0)
-    const near = online.filter(p => p.folder === folder).map(p => p.name)
+    // A kind that never listens is reachable while a session holds the name: the message waits for its next turn.
+    const queueOnly = this.deps.queueOnly?.(kind) === true
+    const state = queueOnly ? 'joined' : 'online'
+    const reachable = (p: Peer): boolean => (queueOnly ? this.readsNextTurn(p) : this.liveWaiters(p).length > 0)
+    const found = [...this.peers.values()].filter(p => p.kind === kind && p.name !== from && reachable(p))
+    const near = found.filter(p => p.folder === folder).map(p => p.name)
     const [only, ...more] = near
     if (only && !more.length) return { name: only }
-    if (only) return { error: `${near.length} online ${kind} peers in this folder: ${near.join(', ')}. Send to one by name.` }
-    const elsewhere = online.length ? ` Online elsewhere: ${online.map(p => p.name).join(', ')}.` : ''
-    return { error: `no online ${kind} peer in this folder.${elsewhere} Send by name, or join one here.` }
+    if (only) return { error: `${near.length} ${state} ${kind} peers in this folder: ${near.join(', ')}. Send to one by name.` }
+    const elsewhere = found.length ? ` ${queueOnly ? 'Joined' : 'Online'} elsewhere: ${found.map(p => p.name).join(', ')}.` : ''
+    return { error: `no ${state} ${kind} peer in this folder.${elsewhere} Send by name, or join one here.` }
   }
 
   private ack(as: string, ids: string[]): void {
@@ -835,7 +878,8 @@ export class Hub {
   }
 
   /**
-   * Probes registered push endpoints in parallel and drops any whose session is gone.
+   * Probes registered push endpoints in parallel and drops any whose session is gone. A check that could not
+   * tell drops nothing: a failed delivery still does.
    * Skips endpoints verified within PROBE_COOLDOWN_MS unless `force` is true, and deduplicates concurrent sweeps.
    */
   async probePushers(force = false): Promise<number> {
@@ -846,26 +890,14 @@ export class Hub {
     if (!due.length) return 0
     const run = (async (): Promise<number> => {
       const checks = await Promise.all(
-        due.map(async ([session, conn]) => {
-          const probe = this.deps.probe?.(conn.kind)
-          if (!probe) return { session, conn, ok: true }
-          // Retry once after a short pause so a transient stall does not drop direct delivery.
-          let ok = await probe(conn.endpoint).catch(() => false)
-          if (!ok) {
-            await new Promise(r => setTimeout(r, PROBE_RETRY_DELAY_MS))
-            ok = await probe(conn.endpoint).catch(() => false)
-          }
-          return { session, conn, ok }
-        }),
+        due.map(async ([session, conn]) => ({ session, conn, found: await this.liveness(conn.kind, conn.endpoint) })),
       )
       const doneAt = this.deps.now().getTime()
       let dropped = 0
-      for (const { session, conn, ok } of checks) {
+      for (const { session, conn, found } of checks) {
         if (this.pushers.get(session) !== conn) continue
-        if (ok) {
-          conn.lastVerifiedAt = doneAt
-          continue
-        }
+        if (found === 'alive') conn.lastVerifiedAt = doneAt
+        if (found !== 'gone') continue
         this.deps.log?.(`push endpoint for session ${sessionTag(session)} is gone: dropped.`)
         this.dropPusher(conn)
         dropped++

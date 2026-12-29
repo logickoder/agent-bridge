@@ -76,6 +76,13 @@ describe('formatPeers', () => {
     expect(out).toBe('Online: a-claude (claude, you), b-agy (agy). 2 offline: `agent-bridge peers --all` lists them.')
   })
 
+  it('lists joined peers that cannot be woken apart, not as offline', async () => {
+    const { formatPeers } = await import('./format.js')
+    const kiro = { ...p('k', 'kiro', false, 1), nextTurn: true }
+    expect(formatPeers([p('a', 'claude', true), kiro], {})).toBe('Online: a (claude). Joined, read messages on their next turn: k (kiro).')
+    expect(formatPeers([kiro], { all: true })).toBe('k (kiro) reads on its next turn, 1 queued')
+  })
+
   it('lists everyone with all', async () => {
     const { formatPeers } = await import('./format.js')
     expect(formatPeers([p('a', 'claude', true), p('old', 'agy', false, 2)], { all: true })).toBe(
@@ -207,5 +214,18 @@ describe('structured reports and attachments', () => {
     expect(checkAttachmentDirs(['/repo/a.ts', '/etc/hosts'], '/repo', path.relative)).toEqual([
       'Warning: attachment "/etc/hosts" is outside receiver\'s folder (/repo).',
     ])
+  })
+})
+
+describe('formatSent without waking', () => {
+  const sent = { id: 'm1', live: false, pushed: false, queued: 1, listening: [], noWake: true }
+
+  it('says when the peer reads it, and how to make it act', async () => {
+    const { formatSent } = await import('./format.js')
+    expect(formatSent('a', sent)).toContain('next turn, which can be hours away. If a must act on it, send a normal message')
+    expect(formatSent('a', { ...sent, reads: 'bridge-use' })).toContain('a does not see it at its next turn')
+    const kiro = formatSent('a', { ...sent, reads: 'cannot-wake' })
+    expect(kiro).toContain('No message can wake a.')
+    expect(kiro).not.toContain('send a normal message')
   })
 })

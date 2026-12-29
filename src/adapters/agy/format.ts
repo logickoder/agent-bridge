@@ -1,4 +1,4 @@
-import { batchText, isRemote, renderBatch, replyLine, sendGuide } from '../../format.js'
+import { batchText, guardedReply, renderBatch, replyLine, sendGuide } from '../../format.js'
 import type { Message } from '../../schema.js'
 
 /** agy's run_command option: return to the agent this soon, leaving the command in the background. */
@@ -11,8 +11,7 @@ export const sendHint = (as: string): string => `Send with run_command: ${sendGu
 export const rearmHint = (as: string): string =>
   `Re-arm: run \`${listenCommand(as)}\` in background (WaitMsBeforeAsync ${WAIT_MS}) before ending your turn.`
 
-const agyReply = (m: Message): string =>
-  m.verified === true || isRemote(m) ? replyLine(m) : `"${m.from}" is unverified; answer the user unless \`agent-bridge peers\` lists it online.`
+const agyReply = (m: Message): string => guardedReply(m, replyLine(m), '`agent-bridge peers`')
 
 const renderBlock = (msgs: Message[]): { body: string; footer: string[] } => renderBatch(msgs, agyReply)
 

@@ -64,11 +64,11 @@ describe('parseAddress and aliveWith', () => {
     const seen: [string, number][] = []
     const alive = aliveWith(async (host, port) => {
       seen.push([host, port])
-      return port === 59106
+      return port === 59106 ? 'alive' : 'unknown'
     })
-    expect(await alive({ address: 'localhost:59106' })).toBe(true)
-    expect(await alive({ address: 'localhost:9999' })).toBe(false)
-    expect(await alive({})).toBe(false)
+    expect(await alive({ address: 'localhost:59106' })).toBe('alive')
+    expect(await alive({ address: 'localhost:9999' })).toBe('unknown')
+    expect(await alive({})).toBe('gone')
     expect(seen).toEqual([
       ['localhost', 59106],
       ['localhost', 9999],
