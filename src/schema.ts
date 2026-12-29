@@ -1,6 +1,8 @@
 import { z } from 'zod'
 
-export const PEER_KINDS = ['claude', 'agy', 'opencode'] as const
+/** Kinds every release that has networks understands. Never add to it: see `presence` in `net/schema.ts`. */
+export const FIRST_KINDS = ['claude', 'agy', 'opencode'] as const
+export const PEER_KINDS = [...FIRST_KINDS, 'codex', 'copilot', 'pi', 'kiro'] as const
 
 export const MAX_PEER_NAME = 32
 /** Longest message text that crosses a network, in bytes. Fits the largest envelope padding bucket. */
@@ -12,6 +14,8 @@ export const PeerName = z
     `Peer names are 1 to ${MAX_PEER_NAME} characters: lowercase letters, digits and hyphens.`,
   )
 export const PeerKind = z.enum(PEER_KINDS)
+/** Another member's agent kind. That member may run a newer release, so any plain word passes. */
+export const RemoteKind = z.string().regex(/^[a-z0-9-]{1,32}$/, 'not an agent kind')
 
 /** Another user's agent on this daemon's network: `<agent>@<member>`. Both halves follow the peer name rules. */
 export const RemoteAddress = z
@@ -245,14 +249,16 @@ export const NetInfo = z.object({
   urlUpdate: z.string().optional(),
 })
 
-export const PeerStatus = Peer.extend({ online: z.boolean(), queued: z.number() })
+/** `nextTurn`: joined, but of a kind that cannot be woken. It never shows online and reads its queue next turn. */
+export const PeerStatus = Peer.extend({ online: z.boolean(), queued: z.number(), nextTurn: z.boolean().optional() })
 
 /** A shared agent of another member, as this daemon last heard from that member. */
 export const RemotePeer = z.object({
   address: RemoteAddress,
   member: PeerName,
-  kind: PeerKind,
+  kind: RemoteKind,
   online: z.boolean(),
+  nextTurn: z.boolean().optional(),
   keyVerified: z.boolean(),
   /** Set when the member's key changed and the user has not trusted the new one. Sends are refused. */
   blocked: z.boolean().default(false),
@@ -279,6 +285,11 @@ export const Reply = z.discriminatedUnion('type', [
     via: z.enum(['local', 'network']).default('local'),
     keyVerified: z.boolean().optional(),
     noWake: z.boolean().optional(),
+    /**
+     * When the recipient reads its queue, if not simply at its next turn. `bridge-use`: only when it uses the bridge
+     * or gets a waking message. `cannot-wake`: at its next turn, and no message can start one.
+     */
+    reads: z.enum(['bridge-use', 'cannot-wake']).optional(),
   }),
   /** `rejoin`: the session is bound but has no push endpoint (lost on a daemon restart). Set once per daemon run. */
   z.object({ type: z.literal('drained'), msgs: z.array(Message), rejoin: z.boolean().default(false) }),

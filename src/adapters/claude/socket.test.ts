@@ -42,23 +42,32 @@ describe('deliverWith', () => {
 })
 
 describe('aliveWith', () => {
-  it('is true when the socket accepts a connection, and writes nothing', async () => {
+  it('is alive when the socket accepts a connection, and writes nothing', async () => {
     const sock = new PassThrough()
     let written = ''
     sock.on('data', (d: Buffer) => {
       written += d.toString()
     })
-    expect(await aliveWith(async () => sock, () => 'f1')({ socket: '/tmp/cc-socks/1.sock', file: 'f1' })).toBe(true)
+    expect(await aliveWith(async () => sock, () => 'f1')({ socket: '/tmp/cc-socks/1.sock', file: 'f1' })).toBe('alive')
     expect(written).toBe('')
     expect(sock.destroyed).toBe(true)
   })
 
-  it('is false when the socket is gone or the endpoint is malformed', async () => {
+  it('is gone when the socket is gone or the endpoint is malformed', async () => {
     const gone: Connect = async () => {
       throw Object.assign(new Error('connect ENOENT'), { code: 'ENOENT' })
     }
-    expect(await aliveWith(gone, () => 'f1')({ socket: '/tmp/cc-socks/1.sock', file: 'f1' })).toBe(false)
-    expect(await aliveWith(async () => new PassThrough())({ socket: 'relative.sock' })).toBe(false)
+    expect(await aliveWith(gone, () => 'f1')({ socket: '/tmp/cc-socks/1.sock', file: 'f1' })).toBe('gone')
+    expect(await aliveWith(async () => new PassThrough())({ socket: 'relative.sock' })).toBe('gone')
+  })
+})
+
+describe('a check that cannot tell', () => {
+  it('is unknown when connecting timed out', async () => {
+    const slow: Connect = async () => {
+      throw new Error('connecting to /tmp/cc-socks/1.sock timed out.')
+    }
+    expect(await aliveWith(slow, () => 'f1')({ socket: '/tmp/cc-socks/1.sock', file: 'f1' })).toBe('unknown')
   })
 })
 
@@ -66,8 +75,8 @@ describe('a socket path reused by a later session', () => {
   it('is not alive, and delivery refuses it, when the socket file changed', async () => {
     const open: Connect = async () => new PassThrough()
     const later = () => 'f2'
-    expect(await aliveWith(open, later)({ socket: '/tmp/cc-socks/1.sock', file: 'f1' })).toBe(false)
-    expect(await aliveWith(open, later)({ socket: '/tmp/cc-socks/1.sock' })).toBe(false)
+    expect(await aliveWith(open, later)({ socket: '/tmp/cc-socks/1.sock', file: 'f1' })).toBe('gone')
+    expect(await aliveWith(open, later)({ socket: '/tmp/cc-socks/1.sock' })).toBe('gone')
     await expect(deliverWith(open, later)({ socket: '/tmp/cc-socks/1.sock', file: 'f1' }, [msg])).rejects.toThrow(/no longer this session's socket/)
   })
 })

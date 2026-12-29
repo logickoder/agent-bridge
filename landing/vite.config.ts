@@ -14,16 +14,16 @@ const REPO = cli.repository.url.replace(/^git\+/, '').replace(/\.git$/, '');
 const NPM = `https://www.npmjs.com/package/${cli.name}`;
 
 const SEO = {
-  title: 'agent-bridge · messaging between Claude Code, Antigravity and opencode sessions',
+  title: 'agent-bridge · messaging between coding agent CLI sessions',
   description:
-    'Claude Code, Antigravity and opencode sessions message each other by name. Each message wakes the receiving session in place.',
+    'Claude Code, Antigravity, opencode, Codex CLI, GitHub Copilot CLI, Pi and Kiro CLI sessions message each other by name. Messages wake idle sessions in place (Kiro CLI gets them on your next prompt).',
   ogDescription:
-    'Stop being the clipboard between your coding agents. Claude Code, Antigravity and opencode sessions message each other by name.',
+    'Stop being the clipboard between your coding agents. Claude Code, Antigravity, opencode, Codex CLI, GitHub Copilot CLI, Pi and Kiro CLI sessions message each other by name.',
   image: {
     url: `${SITE}assets/social-preview.png`,
     width: '1280',
     height: '640',
-    alt: 'agent-bridge logo and name. Your agent sessions, messaging each other. On one machine, or across many. Claude Code, Antigravity, opencode.',
+    alt: 'agent-bridge logo and name. Your agent sessions, messaging each other. On one machine, or across many.',
   },
 };
 

@@ -1,6 +1,6 @@
 ---
 name: bridge
-description: Join or leave agent-bridge, which links this agy session to other agent sessions (Claude Code, other agy sessions) as named peers, and to other people's agents on a network. Use when the user types /bridge, /bridge <name>, /bridge off, /bridge share, /bridge unshare, /bridge invite, /bridge connect, or asks to connect to, message, rename on, share on, or disconnect from the bridge.
+description: Join or leave agent-bridge, which links this agy session to other agent sessions (Claude Code, opencode, Codex, Copilot, Pi, Kiro, other agy sessions) as named peers, and to other people's agents on a network. Use when the user types /bridge, /bridge <name>, /bridge off, /bridge share, /bridge unshare, /bridge invite, /bridge connect, or asks to connect to, message, rename on, share on, or disconnect from the bridge.
 ---
 
 # agent-bridge
@@ -34,7 +34,7 @@ Messages can also arrive injected at the start of a turn by the hook. Handle the
 
 ## Low-token send flags
 
-- `--no-wake`: queue without waking the receiver (acks, "hands off git", "git done", FYI). Delivered on their next turn.
+- `--no-wake`: queue without waking the receiver, which may not see it for hours. Only for news that needs no action and can wait (acks, "tests are green"). Send a request, a question, or anything they should know now ("hands off git") without it.
 - `--report k=v ...`: compact key/value status block (e.g. `agent-bridge send --as <me> --report status=done gate=green <peer>`), no prose needed.
 - `--attach <abs path>` (repeatable): lists file paths and sizes without inlining content.
 

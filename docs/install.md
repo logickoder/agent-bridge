@@ -1,6 +1,6 @@
 # What `install` changes
 
-`agent-bridge install` is idempotent and restarts the daemon. Rerun it after `npm update -g @logickoder/agent-bridge`, after switching Node versions (nvm, fnm: the package folder moves), and after `pnpm build` or editing a skill or plugin in a source checkout. Install copies the Antigravity skill and opencode plugin and registers the package folder with Claude, so those copies go stale otherwise. `uninstall` removes only these entries and keeps daemon state in `~/.agent-bridge`.
+`agent-bridge install` is idempotent and restarts the daemon. Rerun it after `npm update -g @logickoder/agent-bridge`, after switching Node versions (nvm, fnm: the package folder moves), and after `pnpm build` or editing a skill or plugin in a source checkout. Install copies the Antigravity, Codex and Kiro skills, the opencode plugin and the Copilot and Pi extensions, and registers the package folder with Claude, so those copies go stale otherwise. `uninstall` removes only these entries and keeps daemon state in `~/.agent-bridge`.
 
 | Target | Change |
 |---|---|
@@ -10,6 +10,15 @@
 | `~/.gemini/config/hooks.json` | Adds the `agent-bridge` hook group (`SessionStart`, `PreInvocation`). Other groups untouched |
 | `~/.gemini/config/skills/bridge/` | Copies the Antigravity `/bridge` skill from `src/adapters/agy/skill/` |
 | `~/.config/opencode/plugins/agent-bridge.js` | Copies the built opencode plugin. Restart opencode to load it |
+| `~/.codex/config.toml` | Adds `[mcp_servers.agent-bridge]` (`agent-bridge mcp codex`). Other settings untouched |
+| `~/.codex/skills/bridge/` | Copies the Codex `/bridge` skill from `src/adapters/codex/skill/` |
+| `~/.copilot/extensions/agent-bridge/` | Copies the dormant GitHub Copilot CLI extension (`extension.json` + `extension.mjs`). Enable with `--experimental` or `/settings experimental on` |
+| `~/.pi/agent/extensions/agent-bridge.ts` | Copies the standalone Pi extension |
+| `~/.kiro/settings/mcp.json` | Adds the `agent-bridge` MCP server. Other servers untouched |
+| `~/.kiro/hooks/agent-bridge.json` | Writes the `UserPromptSubmit` hook (`agent-bridge kiro-hook`) |
+| `~/.kiro/skills/bridge/` | Copies the Kiro `/bridge` skill from `src/adapters/kiro/skill/` |
+
+A skill folder named `bridge` that is not ours stays as it is. Install says it skipped it, and uninstall leaves it. Config files keep their permissions, and a symlinked one stays a symlink.
 
 To pause the Antigravity hook, set `"enabled": false` on the `agent-bridge` group in `hooks.json`.
 
@@ -39,6 +48,10 @@ agent-bridge auto-join off
 | `AGENT_BRIDGE_TUNNEL_GRACE_MS` | How long a trial tunnel outlives the daemon before it stops, default 60000 |
 | `AGY_CONFIG_DIR` | Antigravity config, default `~/.gemini/config` |
 | `OPENCODE_CONFIG_DIR` | opencode config, default `~/.config/opencode` |
+| `CODEX_HOME` | Codex CLI config and skills, default `~/.codex` |
+| `COPILOT_HOME` | GitHub Copilot CLI config and extensions, default `~/.copilot` |
+| `PI_CODING_AGENT_DIR` | Pi config and extensions, default `~/.pi/agent` |
+| `KIRO_HOME` | Kiro CLI config, hooks and skills, default `~/.kiro` |
 
 ## Networks
 

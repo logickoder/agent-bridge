@@ -1,11 +1,12 @@
 import { z } from 'zod'
+import { drainSession, type Drained } from '../../client/drain.js'
 import { request, resolveName } from '../../client/index.js'
 import { loadConfig, shouldAutoJoin } from '../../config.js'
 import { sendGuide } from '../../format.js'
-import { toError } from '../../lib/errors.js'
+import { runHookCommand, type HookOptions } from '../../lib/hook.js'
 import { logger } from '../../lib/log.js'
-import { parseHookInput, readStdin, writeLine } from '../../lib/wire.js'
-import type { BridgeConfig, Message } from '../../schema.js'
+import { parseHookInput } from '../../lib/wire.js'
+import type { BridgeConfig } from '../../schema.js'
 import { socketText } from './format.js'
 import { SESSION_ENV } from './names.js'
 import { endpointFromEnv } from './socket.js'
@@ -14,6 +15,8 @@ import { endpointFromEnv } from './socket.js'
 const HOOK_BUDGET_MS = 1500
 
 const log = logger('claude-session')
+
+const hook = (what: string): HookOptions => ({ budgetMs: HOOK_BUDGET_MS, log: msg => log(`${what} ${msg}`) })
 
 const SessionInput = z
   .object({
@@ -72,17 +75,9 @@ export async function sessionEndAction(
 }
 
 /** Claude Code SessionStart hook. Always exits 0; never blocks startup. */
-export async function runSessionStart(): Promise<void> {
-  let done = false
-  const finish = (out?: object): Promise<void> => {
-    if (done) return Promise.resolve()
-    done = true
-    if (!out) return Promise.resolve()
-    return new Promise(resolve => writeLine(process.stdout, out, resolve))
-  }
-  setTimeout(() => void finish().then(() => process.exit(0)), HOOK_BUDGET_MS).unref()
-  try {
-    const out = await sessionStartOutput(await readStdin(), process.env, {
+export const runSessionStart = (): Promise<void> =>
+  runHookCommand(async stdin => {
+    const out = await sessionStartOutput(stdin, process.env, {
       config: loadConfig,
       endpoint: endpointFromEnv,
       join: async (folder, session, endpoint) => {
@@ -91,31 +86,23 @@ export async function runSessionStart(): Promise<void> {
         return name
       },
     })
-    await finish(out)
-  } catch (err) {
-    log(`auto-join failed: ${toError(err).message}`)
-  }
-  process.exit(0)
-}
+    return out ? { text: JSON.stringify(out) } : {}
+  }, hook('auto-join'))
 
 /** Claude Code SessionEnd hook. Releases the session binding without starting a stopped daemon. */
-export async function runSessionEnd(): Promise<void> {
-  setTimeout(() => process.exit(0), HOOK_BUDGET_MS).unref()
-  try {
-    await sessionEndAction(await readStdin(), process.env, async session => {
+export const runSessionEnd = (): Promise<void> =>
+  runHookCommand(async stdin => {
+    await sessionEndAction(stdin, process.env, async session => {
       await request({ op: 'leave', session }, 'ok', { spawnDaemon: false })
     })
-  } catch (err) {
-    log(`auto-leave failed: ${toError(err).message}`)
-  }
-  process.exit(0)
-}
+    return {}
+  }, hook('auto-leave'))
 
 /** Pure UserPromptSubmit drain: returns hook JSON + ack when queued (e.g. --no-wake) messages are waiting. */
 export async function promptOutput(
   stdin: string,
   env: NodeJS.ProcessEnv,
-  drain: (session: string) => Promise<{ msgs: Message[]; ack: () => Promise<void> }>,
+  drain: (session: string) => Promise<Pick<Drained, 'msgs' | 'ack'>>,
 ): Promise<{ out?: object; ack?: () => Promise<void> }> {
   const session = env[SESSION_ENV] ?? parseHookInput(stdin, SessionInput)?.session_id
   if (!session) return {}
@@ -133,26 +120,8 @@ export async function promptOutput(
 }
 
 /** Claude Code UserPromptSubmit hook. Drains queued (--no-wake) messages before the user's prompt. */
-export async function runPrompt(): Promise<void> {
-  let done = false
-  const finish = (out?: object): Promise<void> => {
-    if (done) return Promise.resolve()
-    done = true
-    if (!out) return Promise.resolve()
-    return new Promise(resolve => writeLine(process.stdout, out, resolve))
-  }
-  setTimeout(() => void finish().then(() => process.exit(0)), HOOK_BUDGET_MS).unref()
-  try {
-    const { out, ack } = await promptOutput(await readStdin(), process.env, async session => {
-      const { msgs } = await request({ op: 'drain', session }, 'drained', { spawnDaemon: false })
-      const ids = msgs.map(m => m.id)
-      return { msgs, ack: () => request({ op: 'ack-drained', session, ids }, 'ok', { spawnDaemon: false }).then(() => {}) }
-    })
-    if (done) return process.exit(0)
-    await finish(out)
-    await ack?.().catch(() => {})
-  } catch (err) {
-    log(`prompt drain failed: ${toError(err).message}`)
-  }
-  process.exit(0)
-}
+export const runPrompt = (): Promise<void> =>
+  runHookCommand(async stdin => {
+    const { out, ack } = await promptOutput(stdin, process.env, drainSession)
+    return out ? { text: JSON.stringify(out), after: ack } : {}
+  }, hook('prompt drain'))

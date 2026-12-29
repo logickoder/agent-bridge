@@ -62,7 +62,17 @@ export interface Home {
 /** A fresh bridge home. Unix socket paths cap near 104 bytes, so the path stays short. */
 export function home(tag: string): Home {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `ab-${tag}-`))
-  const env = { ...inherited, AGENT_BRIDGE_HOME: dir }
+  const env = {
+    ...inherited,
+    AGENT_BRIDGE_HOME: dir,
+    // Every agent's own home too: an install run without them would edit the developer's real config.
+    AGY_CONFIG_DIR: path.join(dir, 'home-agy'),
+    OPENCODE_CONFIG_DIR: path.join(dir, 'home-opencode'),
+    CODEX_HOME: path.join(dir, 'home-codex'),
+    COPILOT_HOME: path.join(dir, 'home-copilot'),
+    PI_CODING_AGENT_DIR: path.join(dir, 'home-pi'),
+    KIRO_HOME: path.join(dir, 'home-kiro'),
+  }
   const procs: ChildProcessWithoutNullStreams[] = []
   const run = (args: string[], extra: Record<string, string> = {}, input?: string): string =>
     execFileSync(process.execPath, [CLI, ...args], { env: { ...env, ...extra }, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], ...(input === undefined ? {} : { input }) })

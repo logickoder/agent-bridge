@@ -45,7 +45,7 @@ interface Rpc {
   notes: Record<string, unknown>[]
 }
 
-function mcp(kind: 'claude' | 'agy', extra: Record<string, string> = {}, cwd?: string): Rpc {
+function mcp(kind: 'claude' | 'agy' | 'codex' | 'kiro', extra: Record<string, string> = {}, cwd?: string): Rpc {
   const p = spawn(process.execPath, [CLI, 'mcp', kind], { env: { ...env, ...extra }, ...(cwd ? { cwd } : {}) })
   procs.push(p)
   let next = 1
@@ -628,8 +628,14 @@ describe('install', () => {
     fs.mkdirSync(binDir, { recursive: true })
     fs.symlinkSync(path.join(REPO, 'bin', 'claude-bridge'), path.join(binDir, 'claude-bridge'))
     const opencodeDir = path.join(HOME, 'opencode')
+    const codexDir = path.join(HOME, 'codex')
+    const copilotDir = path.join(HOME, 'copilot')
+    const piDir = path.join(HOME, 'pi-agent')
+    const kiroDir = path.join(HOME, 'kiro-home')
+    fs.mkdirSync(codexDir, { recursive: true })
+    fs.writeFileSync(path.join(codexDir, 'config.toml'), 'model = "gpt-6-luna"\n')
     // A PATH without the real install, which would make install skip its own link.
-    const targets = { PATH: '/usr/bin:/bin', AGY_CONFIG_DIR: agyDir, AGENT_BRIDGE_BIN_DIR: binDir, AGENT_BRIDGE_CLAUDE_BIN: fakeClaude, OPENCODE_CONFIG_DIR: opencodeDir }
+    const targets = { PATH: '/usr/bin:/bin', AGY_CONFIG_DIR: agyDir, AGENT_BRIDGE_BIN_DIR: binDir, AGENT_BRIDGE_CLAUDE_BIN: fakeClaude, OPENCODE_CONFIG_DIR: opencodeDir, CODEX_HOME: codexDir, COPILOT_HOME: copilotDir, PI_CODING_AGENT_DIR: piDir, KIRO_HOME: kiroDir }
     run(['install'], targets)
     run(['install'], targets)
 
@@ -646,6 +652,20 @@ describe('install', () => {
     expect(calls()).toContain('plugin install agent-bridge@agent-bridge')
     const ocPlugin = path.join(opencodeDir, 'plugins', 'agent-bridge.js')
     expect(fs.readFileSync(ocPlugin, 'utf8')).toContain("id: 'agent-bridge'")
+    const codexCfg = fs.readFileSync(path.join(codexDir, 'config.toml'), 'utf8')
+    expect(codexCfg).toContain('model = "gpt-6-luna"')
+    expect(codexCfg).toContain('[mcp_servers.agent-bridge]')
+    expect(fs.existsSync(path.join(codexDir, 'skills', 'bridge', 'SKILL.md'))).toBe(true)
+    const copilotExtDir = path.join(copilotDir, 'extensions', 'agent-bridge')
+    expect(fs.existsSync(path.join(copilotExtDir, 'extension.json'))).toBe(true)
+    expect(fs.existsSync(path.join(copilotExtDir, 'extension.mjs'))).toBe(true)
+    const piExt = path.join(piDir, 'extensions', 'agent-bridge.ts')
+    expect(fs.existsSync(piExt)).toBe(true)
+    expect(JSON.parse(fs.readFileSync(path.join(kiroDir, 'settings', 'mcp.json'), 'utf8'))).toMatchObject({
+      mcpServers: { 'agent-bridge': { command: path.join(binDir, 'agent-bridge'), args: ['mcp', 'kiro'] } },
+    })
+    expect(fs.existsSync(path.join(kiroDir, 'hooks', 'agent-bridge.json'))).toBe(true)
+    expect(fs.existsSync(path.join(kiroDir, 'skills', 'bridge', 'SKILL.md'))).toBe(true)
 
     run(['uninstall'], targets)
     expect(read('mcp_config.json')).toEqual({ mcpServers: { council } })
@@ -655,6 +675,15 @@ describe('install', () => {
     expect(calls()).toContain('plugin uninstall agent-bridge@agent-bridge')
     expect(calls()).toContain('plugin marketplace remove agent-bridge')
     expect(fs.existsSync(ocPlugin)).toBe(false)
+    const codexCfgAfter = fs.readFileSync(path.join(codexDir, 'config.toml'), 'utf8')
+    expect(codexCfgAfter).toContain('model = "gpt-6-luna"')
+    expect(codexCfgAfter).not.toContain('agent-bridge')
+    expect(fs.existsSync(path.join(codexDir, 'skills', 'bridge'))).toBe(false)
+    expect(fs.existsSync(copilotExtDir)).toBe(false)
+    expect(fs.existsSync(piExt)).toBe(false)
+    expect(JSON.parse(fs.readFileSync(path.join(kiroDir, 'settings', 'mcp.json'), 'utf8'))).toEqual({ mcpServers: {} })
+    expect(fs.existsSync(path.join(kiroDir, 'hooks', 'agent-bridge.json'))).toBe(false)
+    expect(fs.existsSync(path.join(kiroDir, 'skills', 'bridge'))).toBe(false)
   })
 })
 
@@ -807,5 +836,163 @@ describe('low-token traffic', () => {
     run(['opencode-drain', '--ack', ...first.ids], env)
     expect(run(['opencode-drain'], env)).toBe('')
     run(['leave', 'drain-oc'], env)
+  })
+})
+
+describe('codex adapter', () => {
+  it('joins via MCP, delivers live via codex queue, sends verified replies, and leaves', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-codex-'))
+    const fakeBin = path.join(dir, 'bin')
+    const codexHome = path.join(dir, 'codex-home')
+    const ctrlDir = path.join(codexHome, 'app-server-control')
+    fs.mkdirSync(fakeBin, { recursive: true })
+    fs.mkdirSync(ctrlDir, { recursive: true })
+
+    // Fake app-server control socket and thread lock, which together read as a loaded thread.
+    const lock = path.join(codexHome, 'thread-writer-locks', 'codex-t1.lock')
+    fs.mkdirSync(path.dirname(lock), { recursive: true })
+    fs.writeFileSync(lock, '')
+    const sockPath = path.join(ctrlDir, 'app-server-control.sock')
+    const srv = net.createServer().listen(sockPath)
+    await new Promise<void>(r => srv.once('listening', () => r()))
+
+    // Fake `codex` binary that logs its argv as JSON lines.
+    const queueLog = path.join(dir, 'queue.jsonl')
+    const fakeCodex = path.join(fakeBin, 'codex')
+    fs.writeFileSync(
+      fakeCodex,
+      `#!${process.execPath}\nconst fs = require('node:fs');\nfs.appendFileSync(${JSON.stringify(queueLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');\nprocess.stdout.write('Queued message.\\n');\n`,
+      { mode: 0o755 },
+    )
+
+    const rpc = mcp('codex', { PATH: `${fakeBin}:${env['PATH'] ?? ''}`, CODEX_HOME: codexHome })
+    await init(rpc)
+    const tool = async (name: string, args: object): Promise<string> => {
+      const r = await rpc.call('tools/call', { name, arguments: args })
+      expect(r['result']).not.toHaveProperty('isError', true)
+      return toolText(r)
+    }
+
+    const joined = await tool('join', { session_id: 'codex-t1', name: 'codex-peer' })
+    expect(joined).toContain('Joined agent-bridge as \\"codex-peer\\"')
+    expect(joined).toContain('codex queue')
+    expect(peer('codex-peer')).toMatchObject({ kind: 'codex', online: true })
+
+    // Deliver a message from another peer and confirm fake `codex queue` received it.
+    run(['send', 'codex-peer', 'hello codex'])
+    await until(() => fs.existsSync(queueLog), 'codex queue called')
+    const argv = JSON.parse(fs.readFileSync(queueLog, 'utf8').trim()) as string[]
+    expect(argv.slice(0, 3)).toEqual(['queue', '--thread', 'codex-t1'])
+    expect(argv[3]).toMatch(/^--message=/)
+    expect(argv[3]).toContain('hello codex')
+    expect(argv[4]).toBe('--resume')
+
+    // Reply from Codex via MCP `send` and confirm it arrives verified.
+    run(['join', '--kind', 'claude', '--no-push', 'codex-target'], { CLAUDE_CODE_SESSION_ID: 'ct-1' })
+    await tool('send', { to: 'codex-target', as: 'codex-peer', text: 'reply from codex' })
+    const drained = JSON.parse(run(['claude-prompt'], { CLAUDE_CODE_SESSION_ID: 'ct-1' }, JSON.stringify({ session_id: 'ct-1' }))) as {
+      hookSpecificOutput?: { additionalContext?: string }
+    }
+    expect(drained.hookSpecificOutput?.additionalContext).toContain('reply from codex')
+    expect(drained.hookSpecificOutput?.additionalContext).not.toContain('(unverified)')
+
+    // A --no-wake message comes out with the next tool result, once.
+    expect(run(['send', '--no-wake', 'codex-peer', 'fyi codex'])).toContain('does not see it at its next turn')
+    expect(await tool('peers', {})).toContain('fyi codex')
+    await until(() => peer('codex-peer')?.queued === 0, 'shown message acked')
+    expect(await tool('inbox', {})).toContain('No messages waiting')
+
+    // Codex unloads a closed thread and removes its lock; the shared app-server stays up. The peer goes offline.
+    fs.rmSync(lock)
+    await until(() => peer('codex-peer')?.online === false, 'closed thread shows offline', 15_000)
+    fs.writeFileSync(lock, '')
+    await tool('join', { session_id: 'codex-t1', name: 'codex-peer' })
+    expect(peer('codex-peer')?.online).toBe(true)
+
+    // Codex names the thread in each request. A second thread through the same server is its own session.
+    const named = await rpc.call('tools/call', { name: 'join', arguments: { name: 'codex-two' }, _meta: { threadId: 'codex-t2', sessionId: 'codex-t2' } })
+    expect(toolText(named)).toContain('Joined agent-bridge as \\"codex-two\\"')
+    await rpc.call('tools/call', { name: 'leave', arguments: {}, _meta: { threadId: 'codex-t2' } })
+    expect(peer('codex-two')?.session).toBeNull()
+    expect(peer('codex-peer')?.session).not.toBeNull()
+    await tool('join', { session_id: 'codex-t1', name: 'codex-peer' })
+
+    // Leave via MCP.
+    expect(await tool('leave', {})).toContain('Left agent-bridge')
+    expect(peer('codex-peer')?.online).toBe(false)
+
+    rpc.p.kill()
+    await new Promise<void>(r => srv.close(() => r()))
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+})
+
+describe('extension adapters', () => {
+  it.each([
+    ['copilot', 'COPILOT_AGENT_SESSION_ID'],
+    ['pi', 'PI_SESSION_ID'],
+  ])('%s: drains --no-wake messages at turn start and streams live ones', async (kind, sessionEnv) => {
+    const xenv = { [sessionEnv]: `${kind}-1` }
+    const name = `${kind}-peer`
+    run(['join', '--kind', kind, name], xenv)
+
+    run(['send', '--no-wake', name, 'fyi'])
+    const drained = JSON.parse(run([`${kind}-drain`], xenv)) as { text: string; ids: string[] }
+    expect(drained.text).toContain('fyi')
+    expect(drained.ids).toHaveLength(1)
+    run([`${kind}-drain`, '--ack', ...drained.ids], xenv)
+    expect(run([`${kind}-drain`], xenv)).toBe('')
+
+    const st = start([`${kind}-stream`], xenv)
+    await online(name)
+    run(['send', name, 'wake up'])
+    await until(() => st.out().includes('wake up'), 'stream line')
+    const line = JSON.parse(st.out().trim().split('\n')[0] ?? '') as { type: string; text: string }
+    expect(line.type).toBe('message')
+    expect(line.text).toContain('wake up')
+    st.p.stdin.end()
+    expect(await st.exited()).toBe(0)
+    run(['leave', name], xenv)
+  })
+})
+
+describe('kiro adapter', () => {
+  it('joins with the no-idle-wake note, queues incoming messages, and drains via kiro-hook', () => {
+    const kenv = { KIRO_SESSION_ID: 'sess_kiro_1' }
+    const joinOut = run(['join', '--kind', 'kiro', 'kiro-peer'], kenv)
+    expect(joinOut).toContain('Joined agent-bridge as "kiro-peer"')
+    expect(joinOut).toContain('no idle-session wake')
+
+    // Incoming message queues and drains once via kiro-hook
+    run(['send', 'kiro-peer', 'hello from peer'])
+    const hooked = run(['kiro-hook'], kenv, JSON.stringify({ session_id: 'sess_kiro_1' }))
+    expect(hooked).toContain('hello from peer')
+    // Acked: second hook call returns empty
+    expect(run(['kiro-hook'], kenv, JSON.stringify({ session_id: 'sess_kiro_1' }))).toBe('')
+
+    // --to-kind reaches it too, though it never shows online.
+    expect(run(['send', '--to-kind', 'kiro', 'by kind'])).toContain('Queued for kiro-peer')
+    expect(run(['kiro-hook'], kenv, JSON.stringify({ session_id: 'sess_kiro_1' }))).toContain('by kind')
+    // Listed as reachable, so a peer that got an unverified message from it is not told to ignore it.
+    expect(run(['peers'])).toContain('kiro-peer (kiro')
+    run(['leave', 'kiro-peer'], kenv)
+  })
+
+  it('sends verified over MCP after the join tool ties the server to the session', async () => {
+    const kenv = { KIRO_SESSION_ID: 'sess_kiro_2' }
+    run(['join', '--kind', 'kiro', 'kiro-mcp'], kenv)
+    run(['join', '--kind', 'kiro', 'kiro-target'], { KIRO_SESSION_ID: 'sess_kiro_3' })
+    const rpc = mcp('kiro')
+    await init(rpc)
+    const call = (name: string, args: object) => rpc.call('tools/call', { name, arguments: args })
+    expect(toolText(await call('join', {}))).toContain('KIRO_SESSION_ID')
+    expect(toolText(await call('join', { session_id: 'sess_kiro_2', name: 'kiro-mcp' }))).toContain('kiro-mcp')
+    await call('send', { to: 'kiro-target', as: 'kiro-mcp', text: 'over mcp' })
+    const got = run(['kiro-hook'], {}, JSON.stringify({ session_id: 'sess_kiro_3' }))
+    expect(got).toContain('over mcp')
+    expect(got).not.toContain('unverified')
+    rpc.p.kill()
+    run(['leave', 'kiro-mcp'], kenv)
+    run(['leave', 'kiro-target'], { KIRO_SESSION_ID: 'sess_kiro_3' })
   })
 })

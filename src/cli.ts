@@ -2,7 +2,8 @@
 import path from 'node:path'
 import { ADAPTERS } from './adapters/index.js'
 import type { Command } from './adapters/types.js'
-import { request, resolveName, stopDaemon } from './client/index.js'
+import { request, stopDaemon } from './client/index.js'
+import { joinBridge } from './client/join.js'
 import { composeMessage } from './compose.js'
 import { formatPeers, formatSent, remoteView, sendMarker } from './format.js'
 import { address, peerKind, peerName, takeFlag, takeSwitch } from './lib/args.js'
@@ -132,23 +133,18 @@ async function main(argv: string[]): Promise<void> {
       const take = takeSwitch(args, '--take')
       const kindFlag = takeFlag(args, '--kind')
       const adapter = kindFlag === undefined ? sessionAdapter() : ADAPTERS[PeerKind.parse(kindFlag)]
-      const cwd = process.cwd()
-      const identity = args[0] === undefined ? { folder: cwd } : { name: peerName(args[0], 'Name') }
-      const session = process.env[adapter.sessionEnv]
-      const name = await resolveName(identity, adapter.kind, session, { take, folder: cwd })
-      const endpoint = session && !noPush ? await adapter.pushEndpoint?.(process.env) : undefined
-      let pushed = false
-      let note = ''
-      if (session && endpoint) {
-        try {
-          await request({ op: 'push', kind: adapter.kind, session, endpoint }, 'ok')
-          pushed = true
-        } catch (err) {
-          note = `\nDirect delivery not registered: ${toError(err).message}`
-        }
-      }
-      const { peers: list } = await request({ op: 'status' }, 'status')
-      return out(`Joined agent-bridge as "${name}".\n${await adapter.joined(name, pushed)}${note}\n${formatPeers(list, { self: name, folder: cwd })}`)
+      const name = args[0] === undefined ? undefined : peerName(args[0], 'Name')
+      return out(
+        await joinBridge({
+          kind: adapter.kind,
+          session: process.env[adapter.sessionEnv],
+          name,
+          take,
+          folder: process.cwd(),
+          endpoint: async () => (noPush ? undefined : adapter.pushEndpoint?.(process.env)),
+          joined: adapter.joined,
+        }),
+      )
     }
     case 'peers': {
       const r = await request({ op: 'status' }, 'status')

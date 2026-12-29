@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { Liveness } from '../lib/process.js'
 import { sessionTag } from '../names.js'
 import { headBatch, Hub, MAX_BATCH_BYTES, type Conn, type Store } from './hub.js'
 import type { Message, Peer, Reply, Request, SavedEndpoint } from '../schema.js'
@@ -45,7 +46,7 @@ function memoryStore(
 
 type Deliver = NonNullable<ConstructorParameters<typeof Hub>[0]['deliver']>
 
-function setup(store = memoryStore(), log: (msg: string) => void = () => {}, deliver?: Deliver, alive: (endpoint: Record<string, string>) => Promise<boolean> = async () => true) {
+function setup(store = memoryStore(), log: (msg: string) => void = () => {}, deliver?: Deliver, alive: (endpoint: Record<string, string>) => Promise<Liveness> = async () => 'alive') {
   let n = 0
   const clock = { now: new Date('2026-11-02T00:00:00Z') }
   const hub = new Hub({
@@ -850,7 +851,7 @@ describe('saved push endpoints', () => {
     first.claim('/x/d', 'claude', 'c2')
     first.call({ op: 'push', kind: 'claude', session: 'c1', endpoint: { socket: '/tmp/c1.sock' } })
     first.call({ op: 'push', kind: 'claude', session: 'c2', endpoint: { socket: '/tmp/c2.sock' } })
-    const second = setup(store, () => {}, deliver, async e => e['socket'] === '/tmp/c2.sock')
+    const second = setup(store, () => {}, deliver, async e => (e['socket'] === '/tmp/c2.sock' ? 'alive' : 'gone'))
     await new Promise(r => setTimeout(r, 0))
     expect(second.hub.status().map(p => [p.name, p.online])).toEqual([
       ['c-claude', false],
@@ -873,7 +874,7 @@ describe('restored endpoints', () => {
     first.send('c-claude', 'queued while down')
     expect(got).toEqual([])
     // Reused socket path: the check says gone, so the queue stays put.
-    setup(store, () => {}, deliver, async () => false)
+    setup(store, () => {}, deliver, async () => 'gone')
     await new Promise(r => setTimeout(r, 0))
     expect(got).toEqual([])
     expect(store.endpoints).toEqual([])
@@ -943,6 +944,37 @@ describe('send by kind', () => {
   })
 })
 
+describe('send by kind to an agent that never listens', () => {
+  const setupKiro = () => {
+    const hub = new Hub({ store: memoryStore(), now: () => new Date('2026-12-29T00:00:00Z'), newId: () => 'm1', pid: 1, queueOnly: kind => kind === 'kiro' })
+    const call = (req: Parameters<Hub['handle']>[0]): Reply | undefined => {
+      const conn = new FakeConn()
+      hub.handle(req, conn)
+      return conn.last()
+    }
+    const toKiro = () => call({ op: 'send', from: 'shell', toKind: 'kiro', folder: '/p/app', text: 'hi' })
+    return { call, toKiro }
+  }
+
+  it('queues for the one that joined from the folder, though it never shows online', () => {
+    const { call, toKiro } = setupKiro()
+    call({ op: 'claim', kind: 'kiro', session: 'k1', folder: '/p/app' })
+    call({ op: 'claim', kind: 'kiro', session: 'k2', folder: '/p/other' })
+    expect(toKiro()).toMatchObject({ type: 'sent', to: 'app-kiro', live: false, queued: 1 })
+    expect(call({ op: 'drain', session: 'k1' })).toMatchObject({ msgs: [{ text: 'hi' }] })
+  })
+
+  it('refuses once it left, and when several joined', () => {
+    const { call, toKiro } = setupKiro()
+    call({ op: 'claim', kind: 'kiro', session: 'k1', folder: '/p/app' })
+    call({ op: 'leave', session: 'k1' })
+    expect(toKiro()).toMatchObject({ type: 'error', message: expect.stringMatching(/no joined kiro peer in this folder/) })
+    call({ op: 'claim', kind: 'kiro', session: 'k2', folder: '/p/app' })
+    call({ op: 'claim', kind: 'kiro', session: 'k3', folder: '/p/app' })
+    expect(toKiro()).toMatchObject({ type: 'error', message: expect.stringMatching(/2 joined kiro peers in this folder/) })
+  })
+})
+
 describe('leave by session and push liveness', () => {
   it('unbinds a peer by session id, even after rename', () => {
     const { call, listen, hub } = setup()
@@ -956,34 +988,29 @@ describe('leave by session and push liveness', () => {
     expect(p?.session).toBeNull()
   })
 
-  it('probePushers drops dead endpoints, keeps peer.session, respects cooldown, and honors persistEndpoint', async () => {
-    let ok = true
+  it('probePushers drops a gone endpoint, keeps peer.session, respects cooldown, and honors persistEndpoint', async () => {
+    let found: Liveness = 'alive'
     let probes = 0
     const store = memoryStore()
-    let n = 0
     const clock = { now: new Date('2026-11-02T00:00:00Z') }
     const hub = new Hub({
       store,
       now: () => clock.now,
-      newId: () => `m${++n}`,
+      newId: () => 'm1',
       pid: 1,
       deliver: async () => {},
       probe: () => async () => {
         probes++
-        return ok
+        return found
       },
       persistEndpoint: kind => kind === 'claude',
     })
-    const call = (req: Exclude<Request, { op: 'shutdown' | 'net' }>) => {
-      const c = new FakeConn()
-      hub.handle(req, c)
-      return c
-    }
-    call({ op: 'claim', kind: 'agy', session: 'a1', folder: '/p/app' })
-    call({ op: 'push', kind: 'agy', session: 'a1', endpoint: { address: 'localhost:1234', token: 'secret' } })
+    const online = () => hub.status().find(p => p.name === 'app-agy')?.online
+    hub.handle({ op: 'claim', kind: 'agy', session: 'a1', folder: '/p/app' }, new FakeConn())
+    hub.handle({ op: 'push', kind: 'agy', session: 'a1', endpoint: { address: 'localhost:1234', token: 'secret' } }, new FakeConn())
     // agy endpoint is probed, never saved to disk.
     expect(store.endpoints).toEqual([])
-    expect(hub.status().find(p => p.name === 'app-agy')?.online).toBe(true)
+    expect(online()).toBe(true)
 
     // Freshly registered endpoint skips probing within 3s cooldown.
     expect(await hub.probePushers()).toBe(0)
@@ -996,35 +1023,102 @@ describe('leave by session and push liveness', () => {
     expect(await hub.probePushers()).toBe(0)
     expect(probes).toBe(1)
 
-    // A single transient failure followed by success keeps the endpoint alive.
-    let calls = 0
-    ok = true
-    const store2 = memoryStore()
-    const hub2 = new Hub({
-      store: store2,
-      now: () => clock.now,
-      newId: () => `m${++n}`,
-      pid: 1,
-      deliver: async () => {},
-      probe: () => async () => ++calls > 1,
-    })
-    hub2.handle({ op: 'claim', kind: 'agy', session: 'a2', folder: '/p/app' }, new FakeConn())
-    hub2.handle({ op: 'push', kind: 'agy', session: 'a2', endpoint: { address: 'localhost:1234', token: 'secret' } }, new FakeConn())
-    // Without persistEndpoint, endpoints are never saved to disk even when probe is provided.
-    expect(store2.endpoints).toEqual([])
-    clock.now = new Date(clock.now.getTime() + 4000)
-    expect(await hub2.probePushers()).toBe(0)
-    expect(calls).toBe(2)
-    expect(hub2.status().find(p => p.name === 'app-agy')?.online).toBe(true)
-
-    ok = false
+    found = 'gone'
     clock.now = new Date(clock.now.getTime() + 4000)
     expect(await hub.probePushers()).toBe(1)
-    expect(probes).toBe(3)
-    const after = hub.status().find(p => p.name === 'app-agy')
-    expect(after?.online).toBe(false)
+    expect(probes).toBe(2)
+    expect(online()).toBe(false)
     // Session stays bound so `agy --continue` can still drain queued mail and trigger REJOIN.
-    expect(after?.session).toBe('a1')
+    expect(hub.status().find(p => p.name === 'app-agy')?.session).toBe('a1')
+  })
+
+  it.each([
+    ['timed out', async (): Promise<Liveness> => 'unknown'],
+    ['threw', async (): Promise<Liveness> => Promise.reject(new Error('probe broke'))],
+  ])('keeps an endpoint however often its check %s, on demand and on the timer', async (_why, alive) => {
+    const { hub, call, claim } = setup(memoryStore(), () => {}, async () => {}, alive)
+    const name = claim('/p/app', 'claude', 's-sleep')
+    call({ op: 'push', kind: 'claude', session: 's-sleep', endpoint: { socket: '/tmp/s.sock' } })
+    for (let i = 0; i < 3; i++) expect(await hub.probePushers(true)).toBe(0)
+    expect(hub.status().find(p => p.name === name)?.online).toBe(true)
+  })
+
+  it.each([
+    ['answers the second time', ['gone', 'alive'], 0, true],
+    ['is still gone', ['gone', 'gone'], 1, false],
+  ] as const)('asks again before dropping an endpoint that %s', async (_why, answers, dropped, online) => {
+    const left: Liveness[] = [...answers]
+    const hub = new Hub({
+      store: memoryStore(),
+      now: () => new Date('2026-12-29T00:00:00Z'),
+      newId: () => 'm1',
+      pid: 1,
+      deliver: async () => {},
+      probe: () => async () => left.shift() ?? 'unknown',
+      recheckPause: async () => {},
+    })
+    hub.handle({ op: 'claim', kind: 'agy', session: 'a1', folder: '/p/app' }, new FakeConn())
+    hub.handle({ op: 'push', kind: 'agy', session: 'a1', endpoint: { address: 'localhost:1' } }, new FakeConn())
+    expect(await hub.probePushers(true)).toBe(dropped)
+    expect(left).toEqual([])
+    expect(hub.status()[0]?.online).toBe(online)
+  })
+
+  it('tells the sender of a non-waking message when the peer reads its queue in an unusual way', () => {
+    const hub = new Hub({
+      store: memoryStore(),
+      now: () => new Date('2026-12-29T00:00:00Z'),
+      newId: () => 'm1',
+      pid: 1,
+      queueOnly: kind => kind === 'kiro',
+      noTurnStartFetch: kind => kind === 'codex',
+    })
+    const reads = (kind: 'claude' | 'codex' | 'kiro', noWake: boolean): unknown => {
+      hub.handle({ op: 'claim', kind, session: `s-${kind}`, name: kind }, new FakeConn())
+      const conn = new FakeConn()
+      hub.handle({ op: 'send', from: 'shell', to: kind, text: 'fyi', ...(noWake ? { noWake } : {}) }, conn)
+      const r = conn.last()
+      return r?.type === 'sent' ? r.reads : r
+    }
+    expect([reads('claude', true), reads('codex', true), reads('kiro', true)]).toEqual([undefined, 'bridge-use', 'cannot-wake'])
+    expect(reads('codex', false)).toBeUndefined()
+  })
+
+  it('shows a joined peer that cannot be woken as reading next turn, and suggests nobody in its place', () => {
+    const hub = new Hub({ store: memoryStore(), now: () => new Date('2026-12-29T00:00:00Z'), newId: () => 'm1', pid: 1, queueOnly: kind => kind === 'kiro' })
+    const call = (req: Parameters<Hub['handle']>[0]): FakeConn => {
+      const conn = new FakeConn()
+      hub.handle(req, conn)
+      return conn
+    }
+    call({ op: 'claim', kind: 'kiro', session: 'k1', name: 'k' })
+    call({ op: 'listen', as: 'other', kind: 'claude', stream: true })
+    expect(hub.status().find(p => p.name === 'k')).toMatchObject({ online: false, nextTurn: true })
+    expect(call({ op: 'send', from: 'shell', to: 'k', text: 'hi' }).last()).toMatchObject({ type: 'sent', listening: [] })
+    call({ op: 'leave', as: 'k' })
+    expect(hub.status().find(p => p.name === 'k')?.nextTurn).toBeUndefined()
+    expect(call({ op: 'send', from: 'shell', to: 'k', text: 'hi' }).last()).toMatchObject({ listening: ['other'] })
+  })
+
+  it('drops an endpoint whose check cannot tell once a delivery to it fails', async () => {
+    const { hub, call, claim, send } = setup(memoryStore(), () => {}, async () => Promise.reject(new Error('timed out')), async () => 'unknown')
+    const name = claim('/p/app', 'claude', 's-hung')
+    call({ op: 'push', kind: 'claude', session: 's-hung', endpoint: { socket: '/tmp/s.sock' } })
+    send(name, 'hi')
+    await new Promise(r => setTimeout(r, 0))
+    expect(hub.status().find(p => p.name === name)).toMatchObject({ online: false, queued: 1 })
+  })
+
+  it('restores a saved endpoint whose check cannot tell, so a restart after sleep keeps the session', async () => {
+    const store = memoryStore()
+    const deliver = async (): Promise<void> => {}
+    const first = setup(store, () => {}, deliver)
+    const name = first.claim('/p/app', 'claude', 'c1')
+    first.call({ op: 'push', kind: 'claude', session: 'c1', endpoint: { socket: '/tmp/c1.sock' } })
+    const second = setup(store, () => {}, deliver, async () => 'unknown')
+    await new Promise(r => setTimeout(r, 0))
+    expect(second.hub.status().find(p => p.name === name)?.online).toBe(true)
+    expect(store.endpoints).toHaveLength(1)
   })
 })
 

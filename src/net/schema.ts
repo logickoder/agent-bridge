@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { MAX_REMOTE_TEXT, PeerKind, PeerName } from '../schema.js'
+import { MAX_REMOTE_TEXT, PeerName, RemoteKind } from '../schema.js'
 
 /** Wire and disk formats for networks. Everything that crosses the network or rests in `net/` is validated here. */
 
@@ -155,7 +155,8 @@ export type InviteRec = z.infer<typeof InviteRec>
 export type HostState = z.infer<typeof HostState>
 
 /** A member's shared agents, as it announces them. */
-export const PresencePeers = z.array(z.object({ name: PeerName, kind: PeerKind, online: z.boolean() })).max(64)
+const PresencePeer = z.object({ name: PeerName, kind: RemoteKind, online: z.boolean(), nextTurn: z.boolean().optional() })
+export const PresencePeers = z.array(PresencePeer).max(64)
 
 /** Why a member did not deliver a message: the hub's refusals, or `expired` (outside the replay window). */
 export const BounceReason = z.enum(['not-shared', 'invalid-sender', 'busy', 'expired'])
@@ -164,8 +165,11 @@ export type BounceReason = z.infer<typeof BounceReason>
 /** Inside an envelope: what one member says to another. Only the two members can read it. */
 export const Inner = z.discriminatedUnion('t', [
   z.object({ t: z.literal('msg'), from: PeerName, to: PeerName, text: z.string().min(1).max(MAX_REMOTE_TEXT), sentAt: z.iso.datetime() }),
-  /** The sender's shared agents. Replaces the last list from that member. */
-  z.object({ t: z.literal('presence'), peers: PresencePeers }),
+  /**
+   * The sender's shared agents. Replaces the last list from that member. `more` holds the kinds added after networks
+   * shipped: 0.2.6 and older refuse a whole list with a kind they do not know, but skip a field they do not know.
+   */
+  z.object({ t: z.literal('presence'), peers: PresencePeers, more: PresencePeers.optional() }),
   /**
    * A message could not be delivered. `ref`: its envelope id. The sender only acts on a bounce for a message it
    * really sent to that member, and words the notice itself: the reason is a code, never text from the member.
@@ -213,7 +217,7 @@ export const LinkState = z.object({
   sent: z.record(z.string(), z.object({ from: PeerName, agent: PeerName, member: PeerName, at: z.number() })).default({}),
   directory: Directory.optional(),
   /** Each member's shared agents, from its last presence. */
-  presence: z.record(z.string(), PresencePeers).default({}),
+  presence: z.record(z.string(), z.array(PresencePeer).max(128)).default({}),
   state: z.enum(['active', 'revoked', 'left']),
 })
 export type LinkState = z.infer<typeof LinkState>

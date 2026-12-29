@@ -4,7 +4,7 @@ How the bridge names peers, binds them to sessions, and delivers messages. Per-a
 
 ## Peers
 
-A peer has a name, a kind (`claude`, `agy` or `opencode`) and, once it joins, a bound session: the agent's own session id. A name belongs to one kind.
+A peer has a name, a kind (`claude`, `agy`, `opencode`, `codex`, `copilot`, `pi` or `kiro`) and, once it joins, a bound session: the agent's own session id. A name belongs to one kind.
 
 ## Names
 
@@ -26,9 +26,9 @@ A peer has a name, a kind (`claude`, `agy` or `opencode`) and, once it joins, a 
 ## Delivery
 
 - One message in flight per peer. It leaves the queue only on ack. A killed listener or a daemon restart loses nothing. Delivery is at least once.
-- **Push endpoints** (Claude's inbox socket, Antigravity's agentapi) are acked when the push succeeds. A failed push keeps the message queued, drops the endpoint, and the fallbacks take over. `send` then says "Handed to X's direct delivery", not "Delivered live".
-- **Saved endpoints.** Claude's socket path is saved to `~/.agent-bridge/endpoints.json`, so a daemon restart keeps the session reachable. Antigravity's endpoint holds a CSRF token and stays in memory: after a restart its hook asks it to rejoin.
-- **Folders.** Each peer records the folder it joined from. `join` and `peers` list you first, then same-folder peers, marked "same folder". `send --to-kind <kind>` picks the one online peer of that kind in your folder. The MCP `send` tool and opencode's `bridge_send` take `to_kind` for the same.
+- **Push endpoints** (Claude's inbox socket, Antigravity's agentapi, Codex's `codex queue`) are acked when the push succeeds. A failed push keeps the message queued, drops the endpoint, and any fallbacks take over. `send` then says "Handed to X's direct delivery", not "Delivered live".
+- **Saved endpoints.** Claude's socket path and Codex's thread/binary endpoint are saved to `~/.agent-bridge/endpoints.json`, so a daemon restart keeps them reachable. Antigravity's endpoint holds a CSRF token and stays in memory: after a restart its hook asks it to rejoin.
+- **Folders.** Each peer records the folder it joined from. `join` and `peers` list you first, then same-folder peers, marked "same folder". `send --to-kind <kind>` picks the one online peer of that kind in your folder (for Kiro CLI, which never shows online, the one joined session). The MCP `send` tool and extension `bridge_send` tools take `to_kind` for the same.
 - **Listeners** reconnect after a daemon restart, a dropped socket or a slow start, with backoff up to 5s.
 - `send` lists who is online when the recipient is not.
 - One daemon at a time, enforced by a lock file. Clients start it on demand.

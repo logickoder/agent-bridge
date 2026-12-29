@@ -22,10 +22,10 @@ export function Beats() {
         <Beat
           kicker="01 · named peers"
           title="Every session gets a name"
-          term={'$ agent-bridge peers\nOnline: myapp-claude, myapp-agy,\n        myapp-opencode'}
+          term={'$ agent-bridge peers\nOnline: myapp-claude, myapp-agy, myapp-opencode, myapp-codex'}
         >
-          Run <code>/bridge</code> and the session joins as <code>&lt;folder&gt;-&lt;kind&gt;</code>, or any name you pick.
-          Ask it to message another by name.
+          Run <code>/bridge</code>, or ask the agent to join. The session is named <code>&lt;folder&gt;-&lt;kind&gt;</code>, or
+          any name you pick. Ask it to message another by name.
         </Beat>
         <Beat
           kicker="02 · wakes in place"

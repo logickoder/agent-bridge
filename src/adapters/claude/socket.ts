@@ -3,6 +3,7 @@ import net from 'node:net'
 import path from 'node:path'
 import type { Duplex } from 'node:stream'
 import { z } from 'zod'
+import { livenessOfError, type Liveness } from '../../lib/process.js'
 import type { Message } from '../../schema.js'
 import { socketText } from './format.js'
 
@@ -81,19 +82,19 @@ export const deliverWith =
 export const deliver = deliverWith(connectUnix)
 
 /**
- * True if the socket file is the one the session joined with and it accepts a connection. Closes it without
- * writing a line. Without a file id there is no telling sessions apart, so it is false.
+ * Whether the socket file is the one the session joined with and it accepts a connection. Closes it without
+ * writing a line. Without a file id there is no telling sessions apart, so it counts as gone.
  */
 export const aliveWith =
   (connect: Connect, fileId: FileId = statFileId) =>
-  async (endpoint: Record<string, string>): Promise<boolean> => {
+  async (endpoint: Record<string, string>): Promise<Liveness> => {
     const parsed = Endpoint.safeParse(endpoint)
-    if (!parsed.success || parsed.data.file === undefined || fileId(parsed.data.socket) !== parsed.data.file) return false
+    if (!parsed.success || parsed.data.file === undefined || fileId(parsed.data.socket) !== parsed.data.file) return 'gone'
     try {
       ;(await connect(parsed.data.socket)).destroy()
-      return true
-    } catch {
-      return false
+      return 'alive'
+    } catch (err) {
+      return livenessOfError(err)
     }
   }
 

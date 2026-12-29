@@ -1,14 +1,15 @@
 import { randomBytes } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Hub, REMOTE_QUEUE_CAP, type Conn, type Store } from '../daemon/hub.js'
-import type { Message, Peer, Reply } from '../schema.js'
+import { z } from 'zod'
+import { FIRST_KINDS, type Message, type Peer, type Reply } from '../schema.js'
 import type { Channel } from './channel.js'
 import { b64u, dh, fingerprint, generateEd25519, generateX25519 } from './crypto.js'
 import { signDirectory } from './directory.js'
 import { buildJoin, buildOpen, channelFor, memberBinding, openJoinReply, type StaticKeys } from './handshake.js'
-import { allowLevel, holdCapped, Link, MAX_MESSAGE_AGE_MS, normalizeCode, outsideReplayWindow, type Transport } from './link.js'
+import { allowLevel, holdCapped, Link, MAX_MESSAGE_AGE_MS, normalizeCode, outsideReplayWindow, presenceOf, type Transport } from './link.js'
 import { newHostState, Relay, RPC_REPLY_PATH, type RelayStore } from './relay.js'
-import { RpcReply, type HostState, type LinkState, type Mailbox, type MailEntry, type RpcOp } from './schema.js'
+import { Inner, RpcReply, type HostState, type LinkState, type Mailbox, type MailEntry, type RpcOp } from './schema.js'
 import { sealEnvelope } from './envelope.js'
 import { LocalTransport } from './transport-local.js'
 import { PollWaits } from './waits.js'
@@ -393,6 +394,26 @@ describe('link: messages between members', () => {
     bob.agent('coder')
     await remoteOnline(alice, 'coder@bob')
     expect(presence).toBeGreaterThan(0)
+  })
+
+  it('announces kinds added after 0.2.6 apart from the rest, and reads both, also a kind it does not know', async () => {
+    const net = network()
+    const alice = net.hostNode()
+    const bob = net.guest('bob')
+    bob.agent('planner')
+    bob.hub.handle({ op: 'listen', as: 'pi-one', kind: 'pi', session: 's-pi', stream: true }, new Listener())
+    bob.hub.handle({ op: 'share', as: 'pi-one', sessions: ['s-pi'], on: true }, new Listener())
+    await remoteOnline(alice, 'pi-one@bob')
+    await remoteOnline(alice, 'planner@bob')
+
+    const old = z.object({ t: z.literal('presence'), peers: z.array(z.object({ name: z.string(), kind: z.enum(FIRST_KINDS), online: z.boolean() })) })
+    const sent = presenceOf([
+      { name: 'planner', kind: 'claude', online: true },
+      { name: 'pi-one', kind: 'pi', online: true },
+    ])
+    expect(old.parse(sent).peers.map(p => p.name)).toEqual(['planner'])
+    const future = { t: 'presence', peers: [], more: [{ name: 'x', kind: 'made-later', online: true }] }
+    expect(Inner.safeParse(future).success).toBe(true)
   })
 
   it('keeps what other members share in its saved state, so a restart still knows', async () => {

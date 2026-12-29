@@ -22,11 +22,11 @@ export const opencode: Adapter = {
   commands: {
     'opencode-stream': {
       usage: 'opencode-stream                opencode: plugin stream, one JSON line per message for this session',
-      run: async () => (await import('./stream.js')).runStream(),
+      run: async () => (await import('../../client/session-child.js')).runSessionStream((await import('./child.js')).CHILD),
     },
     'opencode-drain': {
       usage: 'opencode-drain [--ack id...]    opencode: plugin turn-start fetch of queued --no-wake messages',
-      run: async args => (await import('./drain.js')).runDrain(args),
+      run: async args => (await import('../../client/session-child.js')).runSessionDrain((await import('./child.js')).CHILD, args),
     },
   },
   install: async ctx => (await import('./install.js')).install(ctx),

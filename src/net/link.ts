@@ -1,7 +1,7 @@
 import type { Conn, Inbound, InboundResult, NetView, SharedPeer } from '../daemon/hub.js'
 import { verifyHint } from '../format.js'
 import { toError } from '../lib/errors.js'
-import { levelCovers, splitAddress, type AllowLevel, type Message, type NetMemberInfo, type Reply } from '../schema.js'
+import { FIRST_KINDS, levelCovers, splitAddress, type AllowLevel, type Message, type NetMemberInfo, type Reply } from '../schema.js'
 import { b64u, concat, fingerprint, sha256 } from './crypto.js'
 import { verifyDirectory } from './directory.js'
 import { openEnvelope, sealEnvelope } from './envelope.js'
@@ -99,6 +99,14 @@ export function holdCapped(held: MailEntry[], entry: MailEntry, max = MAX_HELD_P
 const BACKOFF_MIN_MS = 500
 const BACKOFF_MAX_MS = 30_000
 const PRESENCE_DEBOUNCE_MS = 1000
+
+const FIRST: ReadonlySet<string> = new Set(FIRST_KINDS)
+
+/** Newer kinds travel in `more`, so a member on an old release still reads the rest. */
+export function presenceOf(shared: SharedPeer[]): Inner {
+  const more = shared.filter(p => !FIRST.has(p.kind))
+  return { t: 'presence', peers: shared.filter(p => FIRST.has(p.kind)), ...(more.length ? { more } : {}) }
+}
 
 /** Notice wording for each bounce reason, chosen here so a member can never put its own words in a bridge notice. */
 const BOUNCE_TEXT: Record<BounceReason, (agent: string) => string> = {
@@ -386,12 +394,13 @@ export class Link {
   private async publishPresence(only?: string): Promise<void> {
     if (!this.connected) return
     const peers = this.deps.hub.sharedPeers()
+    const inner = presenceOf(peers)
     const sends = (this.state.directory?.members ?? []).flatMap(m => {
       if (m.handle === this.state.handle || (only !== undefined && m.handle !== only)) return []
       const pin = this.state.pins[m.handle]
       if (!pin || pin.changed) return []
       return [
-        this.send(m.handle, pin, 'presence', { t: 'presence', peers }, Buffer.from(this.randomId())).then(
+        this.send(m.handle, pin, 'presence', inner, Buffer.from(this.randomId())).then(
           () => true,
           (err: unknown) => {
             this.deps.log?.(`presence to ${m.handle} failed: ${toError(err).message}`)
@@ -479,7 +488,7 @@ export class Link {
       case 'presence':
         // Kept in the state, which processMail and releaseHeld save after the batch, so a restart still knows
         // who the others share until they say otherwise.
-        this.state.presence[member] = inner.peers
+        this.state.presence[member] = [...inner.peers, ...(inner.more ?? [])]
         return this.publishView()
       case 'bounce': {
         // Believed only for a message this member really sent to that member. The wording is ours.

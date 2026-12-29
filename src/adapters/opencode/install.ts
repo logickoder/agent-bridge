@@ -1,6 +1,6 @@
-import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { removeCopy, replaceCopy } from '../../lib/config.js'
 import type { InstallContext } from '../types.js'
 
 // opencode loads every file in ~/.config/opencode/plugins/ at startup. install copies the built plugin there.
@@ -13,14 +13,10 @@ const pluginDst = (ctx: InstallContext): string =>
 
 export function install(ctx: InstallContext): string[] {
   const dst = pluginDst(ctx)
-  fs.mkdirSync(path.dirname(dst), { recursive: true })
-  fs.copyFileSync(path.join(ctx.repo, BUILT), dst)
+  replaceCopy(path.join(ctx.repo, BUILT), dst)
   return [`opencode  plugin ${dst} (restart opencode to load it)`]
 }
 
 export function uninstall(ctx: InstallContext): string[] {
-  const dst = pluginDst(ctx)
-  if (!fs.existsSync(dst)) return []
-  fs.rmSync(dst)
-  return [`removed ${dst}`]
+  return removeCopy(pluginDst(ctx))
 }

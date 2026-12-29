@@ -1,5 +1,5 @@
 import { PassThrough } from 'node:stream'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPlugin, type Exec, type Spawn, type Tool } from './agent-bridge.js'
 
 /** A fake opencode ctx: records registered tools and prompts. */
@@ -203,5 +203,84 @@ describe('opencode plugin', () => {
     await f.tools.find(t => t.name === 'bridge_join')?.execute({}, toolCtx)
     const send = f.tools.find(t => t.name === 'bridge_send')
     await expect(send?.execute({ to: 'agy', report: { gate: { unit: 'green' } } }, toolCtx)).rejects.toThrow(/must be a string/)
+  })
+
+  describe('when the stream ends', () => {
+    /** A joined session whose streams the test ends by hand. */
+    async function joined() {
+      const streams: { stdout: PassThrough; end: () => void; killed: boolean }[] = []
+      const spawn: Spawn = (_env, _cwd, end) => {
+        const s = { stdout: new PassThrough(), end, killed: false }
+        streams.push(s)
+        return { stdout: s.stdout, kill: () => void (s.killed = true) }
+      }
+      const f = fakeCtx()
+      const cleanup = await createPlugin({ exec: async () => 'Joined agent-bridge as "proj-opencode".', spawn }).setup(f.ctx)
+      const run = (name: string) => f.tools.find(t => t.name === name)?.execute({}, toolCtx)
+      await run('bridge_join')
+      const say = async (i: number, line: object) => {
+        streams[i]?.stdout.write(`${JSON.stringify(line)}\n`)
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      return { streams, run, say, cleanup, prompts: f.prompts }
+    }
+    beforeEach(() => void vi.useFakeTimers())
+    afterEach(() => void vi.useRealTimers())
+
+    it('starts it again after a crash, once, and later each time until a message arrives', async () => {
+      const { streams, say, prompts } = await joined()
+      // A failed start can report both an error and a close.
+      streams[0]?.end()
+      streams[0]?.end()
+      await vi.advanceTimersByTimeAsync(999)
+      expect(streams).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(streams).toHaveLength(2)
+
+      streams[1]?.end()
+      await vi.advanceTimersByTimeAsync(1999)
+      expect(streams).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(streams).toHaveLength(3)
+
+      await say(2, { type: 'message', text: 'after the crash' })
+      expect(prompts).toEqual([{ sessionID: 'ses_1', text: 'after the crash' }])
+      streams[2]?.end()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(streams).toHaveLength(4)
+    })
+
+    it('stays down after a notice that it was stopped or taken over', async () => {
+      const { streams, say } = await joined()
+      await say(0, { type: 'notice', text: 'stopped' })
+      streams[0]?.end()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(streams).toHaveLength(1)
+    })
+
+    it('stays down after a leave or an unload, even while waiting to start again', async () => {
+      for (const crashFirst of [false, true]) {
+        const left = await joined()
+        if (crashFirst) left.streams[0]?.end()
+        await left.run('bridge_leave')
+        left.streams[0]?.end()
+        const unloaded = await joined()
+        if (crashFirst) unloaded.streams[0]?.end()
+        unloaded.cleanup()
+        unloaded.streams[0]?.end()
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect([left.streams.length, unloaded.streams.length]).toEqual([1, 1])
+        expect(left.streams[0]?.killed).toBe(true)
+      }
+    })
+
+    it('starts at once on a rejoin while waiting, and not twice', async () => {
+      const { streams, run } = await joined()
+      streams[0]?.end()
+      await run('bridge_join')
+      expect(streams).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(streams).toHaveLength(2)
+    })
   })
 })
