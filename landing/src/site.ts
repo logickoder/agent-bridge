@@ -24,3 +24,4 @@ export const INSTALL_SOURCE = [
 export function asset(name: string): string {
   return `${import.meta.env.BASE_URL}assets/${name}`;
 }
+export const T3_CODE = 'https://t3.codes';

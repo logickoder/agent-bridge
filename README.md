@@ -90,6 +90,16 @@ Layout and conventions: [AGENTS.md](AGENTS.md).
 - [live-tests.md](docs/live-tests.md): what was proven in real sessions
 - [open-questions.md](docs/open-questions.md)
 
+## FAQ
+
+**Do I need an account or a server?** No. A small daemon runs on your machine and starts when a session needs it. To reach other machines, one of you hosts the network behind your own tunnel.
+
+**What if the other session is closed?** The message waits on disk and arrives when that session comes back. After 7 days away, the name and its messages are dropped.
+
+**Can a message make my agent do something I did not approve?** A message grants no permissions, and your agent is told so. That is guidance, not a lock. Your agent's own permission settings are the hard limit.
+
+**How is this different from apps like T3 Code?** [T3 Code](https://t3.codes) is an app you run your agents in. agent-bridge has no app: it connects the sessions you already have open in their own terminals. Want one interface for every agent? Use an app like that.
+
 ## Limits
 
 - Adapters exist for Claude Code, Antigravity, opencode, Codex CLI, GitHub Copilot CLI, Pi and Kiro CLI. opencode's v2 plugin API is beta, GitHub Copilot CLI extensions require `--experimental`, Kiro CLI has no idle-session wake API (messages arrive on your next turn), and Antigravity's `agentapi` and Claude's socket line format are undocumented, so each keeps fallbacks where available.
