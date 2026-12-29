@@ -3,6 +3,7 @@ import { Hero } from './components/Hero';
 import { Beats } from './components/Beats';
 import { HowItWorks } from './components/HowItWorks';
 import { Networks } from './components/Networks';
+import { Compare } from './components/Compare';
 import { Closing } from './components/Closing';
 import { Footer } from './components/Footer';
 import { useOffscreenPause } from './useOffscreenPause';
@@ -23,6 +24,7 @@ export function App() {
         <Beats />
         <HowItWorks />
         <Networks />
+        <Compare />
         <Closing />
       </main>
       <Footer />

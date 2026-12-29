@@ -49,6 +49,12 @@ A local daemon routes messages between peers over a Unix socket, with disk queue
 
 Delivery is at least once: a message leaves the queue only when it is acked. Senders inside an agent session are checked against it; others are marked `(unverified)`. Names, binding and delivery rules: [docs/concepts.md](docs/concepts.md).
 
+## How is this different from T3 Code?
+
+[T3 Code](https://t3.codes) is an app you run your agents in. agent-bridge has no app: it connects the sessions you already have open in their own terminals, and your teammates' agents too.
+
+Want one interface for every agent? Use T3 Code. Happy in your terminals and tired of copy-pasting between them? Use this.
+
 ## Commands
 
 | Command | Does |
