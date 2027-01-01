@@ -125,24 +125,25 @@ function backoffMs(attempt: number, random: () => number): number {
 /** Fingerprints are read aloud: compare letters and digits only, any case, any grouping. */
 export const normalizeCode = (code: string): string => code.toUpperCase().replace(/[^A-Z2-7]/g, '')
 
+/** Failures in a row, for the backoff, and whether the one retry is already waiting. Polls keep their own count. */
+interface Retry {
+  failures: number
+  due: boolean
+}
+
 export class Link {
   private readonly conn: LinkConn
   private attached = false
   private connected = false
   private stopped = false
-  /** Sends that failed in a row, for the retry backoff. Polls keep their own count. */
-  private sendFailures = 0
-  private retryDue = false
+  private readonly sendRetry: Retry = { failures: 0, due: false }
   private failures = 0
   /** The epoch of the directory held. Not persisted: the host compares for inequality. */
   private epoch = 0
   private presenceDue = false
-  /** The shared-agent list last sent to every member, so an unchanged list is not sent again. */
-  private lastPresence: string | undefined
-  /** Members whose last presence send failed, and the one retry waiting for them. */
-  private readonly presenceOwed = new Set<string>()
-  private presenceRetryDue = false
-  private presenceFailures = 0
+  /** The shared-agent list last sent to each member, so nobody gets an unchanged one again. */
+  private readonly told = new Map<string, string>()
+  private readonly presenceRetry: Retry = { failures: 0, due: false }
 
   constructor(
     private readonly state: LinkState,
@@ -228,8 +229,6 @@ export class Link {
     this.presenceDue = true
     void this.deps.sleep(PRESENCE_DEBOUNCE_MS).then(async () => {
       this.presenceDue = false
-      // Listener churn (a one-shot listener leaving and coming back) changes nothing members can see.
-      if (JSON.stringify(this.deps.hub.sharedPeers()) === this.lastPresence) return
       await this.publishPresence()
     })
   }
@@ -298,7 +297,8 @@ export class Link {
     this.releaseHeld(handle)
     this.publishView()
     this.deps.hub.pumpRemoteAll()
-    void this.publishPresence([handle])
+    this.told.delete(handle)
+    void this.publishPresence()
   }
 
   /** This member's own fingerprint, to read to the others. */
@@ -351,7 +351,7 @@ export class Link {
       return this.retryLater(err)
     }
     if (reply.ok) {
-      this.sendFailures = 0
+      this.sendRetry.failures = 0
       this.save()
       return this.deps.hub.linkAck(key, msg.id)
     }
@@ -382,69 +382,68 @@ export class Link {
 
   /**
    * One retry for the whole outbox, however many keys failed: each key's failure would otherwise schedule its own
-   * pump of every key. The wait grows with consecutive send failures, or is what the host asked for.
+   * pump of every key.
    */
   private async retryLater(err: unknown, waitMs?: number): Promise<void> {
     this.deps.log?.(`network send failed: ${describeError(err)}`)
-    this.sendFailures += 1
-    if (this.retryDue) return
-    this.retryDue = true
-    await this.deps.sleep(waitMs ?? backoffMs(this.sendFailures, this.deps.random))
-    this.retryDue = false
-    if (!this.stopped) this.deps.hub.pumpRemoteAll()
+    if (await this.retryTurn(this.sendRetry, waitMs)) this.deps.hub.pumpRemoteAll()
   }
 
   /**
-   * Sends this member's shared agents to every member (or only `only`), in parallel. A failed one is sent again
-   * after a backoff: the poll can stay up while sends fail, so no reconnect would announce them.
+   * Waits for the one retry: longer with each failure in a row, or what the host asked for. False when one is
+   * already waiting, or the link stopped.
    */
-  private async publishPresence(only?: readonly string[]): Promise<void> {
+  private async retryTurn(retry: Retry, waitMs?: number): Promise<boolean> {
+    retry.failures += 1
+    if (retry.due) return false
+    retry.due = true
+    await this.deps.sleep(waitMs ?? backoffMs(retry.failures, this.deps.random))
+    retry.due = false
+    return !this.stopped
+  }
+
+  /**
+   * Sends this member's shared agents to every member that does not have the current list, in parallel. A failed
+   * one is sent again after a backoff: the poll can stay up while sends fail, so no reconnect would announce them.
+   */
+  private async publishPresence(): Promise<void> {
     if (!this.connected) return
     const peers = this.deps.hub.sharedPeers()
     const inner = presenceOf(peers)
-    // Until every member has this list, none counts as the last one sent: a change back to it must go out too.
-    if (only === undefined) this.lastPresence = undefined
+    const list = JSON.stringify(peers)
     let failed = false
-    let waitMs: number | undefined
+    let waitMs = 0
     const fail = (handle: string, why: string): void => {
       this.deps.log?.(`presence to ${handle} failed: ${why}`)
-      this.presenceOwed.add(handle)
+      // Unless a newer list went out meanwhile.
+      if (this.told.get(handle) === list) this.told.delete(handle)
       failed = true
     }
-    const sends = (this.state.directory?.members ?? []).flatMap(m => {
-      if (m.handle === this.state.handle || (only !== undefined && !only.includes(m.handle))) return []
-      const pin = this.state.pins[m.handle]
+    const sends = (this.state.directory?.members ?? []).flatMap(({ handle }) => {
+      if (handle === this.state.handle || this.told.get(handle) === list) return []
+      const pin = this.state.pins[handle]
       if (!pin || pin.changed) return []
+      this.told.set(handle, list)
       return [
-        this.send(m.handle, pin, 'presence', inner, Buffer.from(this.randomId())).then(
+        this.send(handle, pin, 'presence', inner, Buffer.from(this.randomId())).then(
           reply => {
-            if (reply.ok) return void this.presenceOwed.delete(m.handle)
-            // Gone, or this member is: the next directory or poll deals with it.
-            if (reply.error === 'unknown-member' || reply.error === 'revoked') return void this.presenceOwed.delete(m.handle)
-            if (reply.retryAfterMs !== undefined) waitMs = Math.max(waitMs ?? 0, reply.retryAfterMs)
-            fail(m.handle, `the host refused it (${reply.error})`)
+            // That member or this one is gone: the next directory or poll deals with it.
+            if (reply.ok || reply.error === 'unknown-member' || reply.error === 'revoked') return
+            waitMs = Math.max(waitMs, reply.retryAfterMs ?? 0)
+            fail(handle, `the host refused it (${reply.error})`)
           },
-          (err: unknown) => fail(m.handle, describeError(err)),
+          (err: unknown) => fail(handle, describeError(err)),
         ),
       ]
     })
     await Promise.all(sends)
-    if (failed) return this.retryPresence(waitMs)
-    this.presenceFailures = 0
-    if (only === undefined) this.lastPresence = JSON.stringify(peers)
-  }
-
-  /** One retry for every member still owed the list, with whatever is shared by then. */
-  private async retryPresence(waitMs?: number): Promise<void> {
-    this.presenceFailures += 1
-    if (this.presenceRetryDue) return
-    this.presenceRetryDue = true
-    await this.deps.sleep(waitMs ?? backoffMs(this.presenceFailures, this.deps.random))
-    this.presenceRetryDue = false
-    const owed = [...this.presenceOwed]
-    this.presenceOwed.clear()
-    // While disconnected this sends nothing: reconnecting announces to everyone.
-    if (!this.stopped && owed.length) await this.publishPresence(owed)
+    if (!failed) {
+      this.presenceRetry.failures = 0
+      return
+    }
+    // The host's wait is only the least here: a member offline with a full mailbox can refuse this for days.
+    const wait = Math.max(waitMs, backoffMs(this.presenceRetry.failures + 1, this.deps.random))
+    if (await this.retryTurn(this.presenceRetry, wait)) await this.publishPresence()
   }
 
   private randomId(): Uint8Array {
@@ -592,6 +591,7 @@ export class Link {
     for (const handle of before) {
       if (d.members.some(m => m.handle === handle)) continue
       delete this.state.presence[handle]
+      this.told.delete(handle)
       this.deps.hub.dropRemote(handle, `${handle} left the network`)
     }
     if (d.urlSeq > this.state.urlSeq) {
@@ -606,7 +606,7 @@ export class Link {
     // Outbox messages waiting for a key may have one now.
     this.deps.hub.pumpRemoteAll()
     // Someone new: tell them what this member shares.
-    for (const m of d.members) if (!before.has(m.handle) && m.handle !== this.state.handle) void this.publishPresence([m.handle])
+    if (d.members.some(m => !before.has(m.handle))) void this.publishPresence()
   }
 
   /** Pins a member's keys on first sight. Different keys later mark the pin changed; nothing flows until decided. */
@@ -636,6 +636,7 @@ export class Link {
     if (!this.connected) {
       this.connected = true
       this.publishView()
+      this.told.clear()
       void this.publishPresence()
     }
     if (!this.attached) {

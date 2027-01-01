@@ -163,6 +163,8 @@ function node(hub: Hub, link: Link, keys: StaticKeys, state: LinkState, logs: st
 function network() {
   const host: StaticKeys = { x: generateX25519(), e: generateEd25519() }
   const waits = new PollWaits(timer)
+  /** Every wait the links asked for, before the test shortens it. */
+  const slept: number[] = []
   const store = relayStore(newHostState('team', 'alice', 'https://one.example', randomBytes))
   const relay = new Relay({ store, host, now: () => new Date(), random: randomBytes, wake: h => waits.wake(h) })
 
@@ -173,7 +175,10 @@ function network() {
     store: { save: () => {} },
     keys,
     now: () => new Date(Date.now() + skewMs),
-    sleep,
+    sleep: (ms: number) => {
+      slept.push(ms)
+      return sleep(ms)
+    },
     random: Math.random,
     log: (m: string) => void logs.push(m),
     pollWaitMs: POLL_MS,
@@ -237,7 +242,7 @@ function network() {
     return node(hub, link, keys, state, logs, transport)
   }
 
-  return { relay, host, store, hostNode, guest }
+  return { relay, host, store, slept, hostNode, guest }
 }
 
 const wait = (check: () => void): Promise<void> => vi.waitFor(check, { timeout: 4000, interval: 10 })
@@ -421,6 +426,52 @@ describe('link: messages between members', () => {
     expect(failures).toBe(2)
     expect(bob.link.isConnected).toBe(true)
     expect(bob.logs.some(l => l.startsWith('lost the host'))).toBe(false)
+  })
+
+  it('sends presence again only to the member that missed it', async () => {
+    const net = network()
+    const alice = net.hostNode()
+    const bob = net.guest('bob')
+    const carol = net.guest('carol')
+    bob.agent('planner')
+    await remoteOnline(alice, 'planner@bob')
+    await remoteOnline(carol, 'planner@bob')
+    const transport = bob.transport
+    if (!transport) throw new Error('guest has no transport')
+    const to: string[] = []
+    const call = transport.call.bind(transport)
+    transport.call = op => {
+      if (op.op !== 'send' || op.t !== 'presence') return call(op)
+      to.push(op.to)
+      return op.to === 'carol' && to.filter(h => h === 'carol').length === 1 ? Promise.reject(new TypeError('fetch failed')) : call(op)
+    }
+    bob.agent('coder')
+    await remoteOnline(alice, 'coder@bob')
+    await remoteOnline(carol, 'coder@bob')
+    bob.link.changed()
+    await new Promise(r => setTimeout(r, 60))
+    expect(to.toSorted()).toEqual(['alice', 'carol', 'carol'])
+  })
+
+  it('waits longer each time a full mailbox refuses presence', async () => {
+    const net = network()
+    const alice = net.hostNode()
+    const bob = net.guest('bob')
+    bob.agent('planner')
+    await remoteOnline(alice, 'planner@bob')
+    const transport = bob.transport
+    if (!transport) throw new Error('guest has no transport')
+    let refusals = 0
+    const call = transport.call.bind(transport)
+    transport.call = op => {
+      if (op.op !== 'send' || op.t !== 'presence' || refusals >= 6) return call(op)
+      refusals++
+      return Promise.resolve({ ok: false, error: 'mailbox-full', retryAfterMs: 5000 })
+    }
+    bob.agent('coder')
+    await remoteOnline(alice, 'coder@bob')
+    expect(net.slept.filter(ms => ms >= 5000).length).toBeGreaterThanOrEqual(5)
+    expect(Math.max(...net.slept)).toBeGreaterThan(20_000)
   })
 
   it('announces kinds added after 0.2.6 apart from the rest, and reads both, also a kind it does not know', async () => {
