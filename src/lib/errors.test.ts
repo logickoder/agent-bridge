@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { errnoCode, isDaemonDown, toError } from './errors.js'
+import { describeError, errnoCode, isDaemonDown, toError } from './errors.js'
 
-const withCode = (code: string): Error => Object.assign(new Error(code), { code })
+const withCode = (code: string, message = code): Error => Object.assign(new Error(message), { code })
 
 describe('errnoCode', () => {
   it('reads a string code and ignores anything else', () => {
@@ -24,5 +24,28 @@ describe('toError', () => {
     const err = new Error('x')
     expect(toError(err)).toBe(err)
     expect(toError('boom').message).toBe('boom')
+  })
+})
+
+describe('describeError', () => {
+  const failed = (cause?: unknown): TypeError => new TypeError('fetch failed', { cause })
+
+  it('lists what happened at each address when the cause has no message', () => {
+    const cause = Object.assign(
+      new AggregateError([withCode('ETIMEDOUT', 'connect ETIMEDOUT 192.0.2.1:443'), withCode('ENETUNREACH', 'connect ENETUNREACH 2001:db8::1:443')], ''),
+      { code: 'ETIMEDOUT' },
+    )
+    expect(describeError(failed(cause))).toBe('fetch failed (ETIMEDOUT; connect ETIMEDOUT 192.0.2.1:443; connect ENETUNREACH 2001:db8::1:443)')
+  })
+
+  it('adds a code the message lacks, and does not repeat one it has', () => {
+    expect(describeError(failed(withCode('UND_ERR_CONNECT_TIMEOUT', 'Connect Timeout Error')))).toBe('fetch failed (UND_ERR_CONNECT_TIMEOUT: Connect Timeout Error)')
+    expect(describeError(failed(withCode('ENOTFOUND', 'getaddrinfo ENOTFOUND x.test')))).toBe('fetch failed (getaddrinfo ENOTFOUND x.test)')
+  })
+
+  it('leaves out the parentheses when there is nothing to show', () => {
+    expect(describeError(failed(new AggregateError([], '')))).toBe('fetch failed')
+    expect(describeError(failed())).toBe('fetch failed')
+    expect(describeError('plain')).toBe('plain')
   })
 })

@@ -1,4 +1,6 @@
 import { randomBytes } from 'node:crypto'
+import net from 'node:net'
+import { describeError } from '../lib/errors.js'
 import type { Channel } from './channel.js'
 import { b64u, dh } from './crypto.js'
 import { buildJoin, buildOpen, channelFor, openJoinReply, type StaticKeys } from './handshake.js'
@@ -14,6 +16,13 @@ import { Frame, JoinWireReply, OpenRes, RpcReply, type Invite, type JoinReply, t
 /** Added to a poll's hold, for the round trip through the tunnel. */
 const POLL_SLACK_MS = 20_000
 const CALL_TIMEOUT_MS = 30_000
+/**
+ * How long Node may take to connect to one of the host's addresses before it drops that one for the next. Its
+ * default (250 ms on Node 22) is shorter than a connect over a slow VPN, so every address failed (issue #17).
+ */
+const CONNECT_ATTEMPT_MS = 2500
+// Process-wide: the built-in fetch takes no option for it. Never lowers a longer limit the user set.
+net.setDefaultAutoSelectFamilyAttemptTimeout(Math.max(CONNECT_ATTEMPT_MS, net.getDefaultAutoSelectFamilyAttemptTimeout()))
 
 type Post = (url: string, body: unknown, timeoutMs: number) => Promise<{ status: number; body: unknown }>
 
@@ -108,13 +117,6 @@ export class HttpTransport implements Transport {
   }
 }
 
-/** A fetch failure's real reason: undici puts it in `cause` (ENOTFOUND, ECONNREFUSED, a TLS error). */
-function reason(err: unknown): string {
-  if (!(err instanceof Error)) return String(err)
-  const cause: unknown = err.cause
-  return cause instanceof Error ? `${err.message} (${cause.message})` : err.message
-}
-
 /** Redeems an invite at the host. Returns the handle and the first directory. */
 export async function joinOverHttp(invite: Invite, keys: StaticKeys, handle: string | undefined, post: Post = postJson): Promise<JoinReply> {
   const { req, replyKey } = buildJoin({ me: keys, netId: invite.netId, hostX: b64u.decode(invite.hx), token: invite.token, handle, salt: randomBytes(16) })
@@ -123,7 +125,7 @@ export async function joinOverHttp(invite: Invite, keys: StaticKeys, handle: str
     res = await post(join(invite.url, '/v1/join'), req, CALL_TIMEOUT_MS)
   } catch (err) {
     throw new Error(
-      `Could not reach the host at ${invite.url}: ${reason(err)}. Check that the host's daemon and tunnel are running, then try again.`,
+      `Could not reach the host at ${invite.url}: ${describeError(err)}. The host may be down, or this machine's network or VPN may be slow or blocking it. Check both, then try again.`,
     )
   }
   if (res.status === 403) {
