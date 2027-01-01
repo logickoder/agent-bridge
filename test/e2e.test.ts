@@ -3,13 +3,16 @@ import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import { onLines } from '../src/lib/wire.js'
 import { sendMarker } from '../src/format.js'
 import { sessionTag } from '../src/names.js'
 import { CLI, home, REPO, until } from './harness.js'
 
 // End-to-end: real daemon, real sockets, built CLI, in one throwaway home.
+// Each test starts many processes, and a slow CI runner goes past vitest's 5s. Above `until`'s 8s, so its own error shows.
+vi.setConfig({ testTimeout: 20_000 })
+
 const H = home('e2e')
 const HOME = H.dir
 const { env, run, start } = H
@@ -255,7 +258,7 @@ describe('auto names', () => {
     const r = await c.call('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'e2e' } })
     expect(JSON.stringify(r['result'])).toMatch(/could not get a peer name/)
     c.p.kill()
-  }, 15000)
+  })
 
   it('names who is listening when the recipient is not', async () => {
     const l = start(['listen', '--as', 'agent-bridge-agy-2'], { ANTIGRAVITY_CONVERSATION_ID: 'auto-2' })
