@@ -1,6 +1,6 @@
 import type { Conn, Inbound, InboundResult, NetView, SharedPeer } from '../daemon/hub.js'
 import { verifyHint } from '../format.js'
-import { toError } from '../lib/errors.js'
+import { describeError } from '../lib/errors.js'
 import { FIRST_KINDS, levelCovers, splitAddress, type AllowLevel, type Message, type NetMemberInfo, type Reply } from '../schema.js'
 import { b64u, concat, fingerprint, sha256 } from './crypto.js'
 import { verifyDirectory } from './directory.js'
@@ -177,7 +177,7 @@ export class Link {
       await this.deps.transport.call({ op: 'leave' })
     } catch (err) {
       // The host removes a member that never comes back only by kick. Say so, but leave locally anyway.
-      this.deps.log?.(`could not tell the host this member left: ${toError(err).message}`)
+      this.deps.log?.(`could not tell the host this member left: ${describeError(err)}`)
     }
     this.state.state = 'left'
     this.save()
@@ -381,7 +381,7 @@ export class Link {
    * pump of every key. The wait grows with consecutive send failures, or is what the host asked for.
    */
   private async retryLater(err: unknown, waitMs?: number): Promise<void> {
-    this.deps.log?.(`network send failed: ${toError(err).message}`)
+    this.deps.log?.(`network send failed: ${describeError(err)}`)
     this.sendFailures += 1
     if (this.retryDue) return
     this.retryDue = true
@@ -403,7 +403,7 @@ export class Link {
         this.send(m.handle, pin, 'presence', inner, Buffer.from(this.randomId())).then(
           () => true,
           (err: unknown) => {
-            this.deps.log?.(`presence to ${m.handle} failed: ${toError(err).message}`)
+            this.deps.log?.(`presence to ${m.handle} failed: ${describeError(err)}`)
             return false
           },
         ),
@@ -524,7 +524,7 @@ export class Link {
     try {
       await this.send(member, pin, 'bounce', { t: 'bounce', ref, reason }, Buffer.from(this.randomId()))
     } catch (err) {
-      this.deps.log?.(`bounce to ${member} failed: ${toError(err).message}`)
+      this.deps.log?.(`bounce to ${member} failed: ${describeError(err)}`)
     }
   }
 
@@ -611,7 +611,7 @@ export class Link {
   }
 
   private async lost(err: unknown): Promise<void> {
-    if (this.connected) this.deps.log?.(`lost the host: ${toError(err).message}`)
+    if (this.connected) this.deps.log?.(`lost the host: ${describeError(err)}`)
     this.connected = false
     this.detach()
     this.publishView()
