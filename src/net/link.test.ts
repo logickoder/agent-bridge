@@ -396,6 +396,33 @@ describe('link: messages between members', () => {
     expect(presence).toBeGreaterThan(0)
   })
 
+  it.each([
+    ['the send fails', (): Promise<RpcReply> => Promise.reject(new TypeError('fetch failed'))],
+    ['the host refuses it for now', (): Promise<RpcReply> => Promise.resolve({ ok: false, error: 'rate', retryAfterMs: 5 })],
+  ])('sends presence again when %s while the poll stays up', async (_why, failure) => {
+    const net = network()
+    const alice = net.hostNode()
+    const bob = net.guest('bob')
+    bob.agent('planner')
+    await remoteOnline(alice, 'planner@bob')
+    const transport = bob.transport
+    if (!transport) throw new Error('guest has no transport')
+    let failures = 0
+    const call = transport.call.bind(transport)
+    transport.call = op => {
+      if (op.op === 'send' && op.t === 'presence' && failures < 2) {
+        failures++
+        return failure()
+      }
+      return call(op)
+    }
+    bob.agent('coder')
+    await remoteOnline(alice, 'coder@bob')
+    expect(failures).toBe(2)
+    expect(bob.link.isConnected).toBe(true)
+    expect(bob.logs.some(l => l.startsWith('lost the host'))).toBe(false)
+  })
+
   it('announces kinds added after 0.2.6 apart from the rest, and reads both, also a kind it does not know', async () => {
     const net = network()
     const alice = net.hostNode()
